@@ -201,6 +201,9 @@ def station_text(st, city):
 
 
 def main(src, outdir):
+    # ウィキペディアから作った紹介文（tools/wiki_desc.py の出力）。なければ使わない
+    wpath = os.path.join(os.path.dirname(__file__), "wiki_desc.json")
+    wiki = json.load(open(wpath, encoding="utf-8")) if os.path.exists(wpath) else {"stations": {}, "munis": {}}
     P = lambda n: os.path.join(src, n)  # noqa: E731
     # ---- 国勢調査（人口） ----
     census = {}
@@ -251,6 +254,9 @@ def main(src, outdir):
             "t": kind, "u": r["url"], "c": r["phrase"],
             **census.get(r["lgcode"][:5], {}),
         }
+        wm = wiki["munis"].get(c["id"])
+        if wm:
+            c["w"], c["wt"] = wm["desc"], wm["title"]
         cities.append(c)
         by_code[c["id"]] = c
 
@@ -317,9 +323,13 @@ def main(src, outdir):
         city = locate(lng, lat)
         st = {"lines": lines, "shinkansen": shinkansen}
         key = f"{name}|{city['p']}"
+        wk = wiki["stations"].get(f"{name}|{city['id']}")
         if key in STATION_DESC:
             desc = STATION_DESC[key]
             used_desc.add(key)
+        elif wk:
+            # ウィキペディア由来の固有情報。短いとき（開業年だけ等）は路線・所在地の文も添える
+            desc = wk["desc"] if len(wk["desc"]) >= 16 else wk["desc"] + "。" + station_text(st, city)
         else:
             desc = station_text(st, city)
         x, y = project(lng, lat)
@@ -332,7 +342,8 @@ def main(src, outdir):
         total = sum(v for _, v in recs) if recs else None
         year = max(y for y, _ in recs) if recs else None
         stations.append([name, round(x, 1), round(y, 1), round(lat, 5), round(lng, 5), city["id"], li,
-                         1 if shinkansen else 0, desc, total, year])
+                         1 if shinkansen else 0, desc, total, year,
+                         wk["title"] if wk and key not in STATION_DESC else None])
     stations.sort(key=lambda s: (s[5], s[0]))
     unused = set(STATION_DESC) - used_desc
     if unused:
@@ -344,7 +355,7 @@ def main(src, outdir):
         "proj": {"lng0": LNG0, "lat1": LAT1, "k": K},
         "prefs": prefs,
         "cities": cities,
-        # 駅: [駅名, x, y, lat, lng, 市区町村コード, [路線index], 新幹線, 紹介文, 1日の乗降客数, 年度]
+        # 駅: [駅名, x, y, lat, lng, 市区町村コード, [路線index], 新幹線, 紹介文, 1日の乗降客数, 年度, Wikipedia記事名]
         "stations": stations,
         # 路線: [事業者, 路線名]
         "lines": [[op_name(o), l] for (o, l) in line_ids],

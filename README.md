@@ -38,9 +38,24 @@ node server.js        # または npm start
 
 ## 紹介文について
 
-- 都道府県（47件）と主要駅（123駅）の紹介文は手書きです → [tools/descriptions.py](tools/descriptions.py)
-- それ以外の駅の紹介文は、路線・事業者・新幹線の停車・乗り入れ路線の数・所在する市区町村とそのキャッチフレーズといった実データから組み立てています（事実と違う内容が混ざらないようにするため）
-- 紹介文を足したり直したりするときは `descriptions.py` の `STATION_DESC` に「駅名|都道府県」で追加し、データを作り直してください
+| 対象 | 紹介文の作り方 |
+|---|---|
+| 都道府県（47） | 手書き → [tools/descriptions.py](tools/descriptions.py) |
+| 主要駅（123） | 手書き → 同上の `STATION_DESC` |
+| 駅（約8,300） | ウィキペディアの記事から、開業年・駅の構造（無人駅など）・駅名の由来・駅周辺の名所を抜き出して作成 |
+| 市区町村（約1,900） | 自治体のキャッチフレーズに加えて、ウィキペディアの記事の冒頭・概要から特徴を表す一文と、観光・名所の節から見どころを抜き出して表示 |
+| 上記で作れなかった駅 | 路線・事業者・所在地などの実データから組み立てた文 |
+
+ウィキペディアから作った紹介文は記事の記述を短く切り出したもの（CC BY-SA 4.0）なので、結果カードに元の記事名とリンクを表示しています。
+
+作り直す手順：
+
+```bash
+# 1. Wikidata Query Service で駅・市区町村の記事名を CSV で取得して <wikidir> に置く（tools/fetch_wiki.py の先頭を参照）
+python3 tools/fetch_wiki.py <wikidir> public/data.js      # 記事本文を取得（約1万件・20分ほど）
+python3 tools/wiki_desc.py <wikidir> tools/wiki_desc.json # 紹介文を作成
+python3 tools/build_data.py <データのフォルダ> public       # サイト用データに反映
+```
 
 ## 画像素材の差し替え
 
@@ -61,6 +76,7 @@ node server.js        # または npm start
 | 市区町村の境界 | [smartnews-smri/japan-topography](https://github.com/smartnews-smri/japan-topography)（国土数値情報 行政区域 N03 を簡略化したもの） |
 | 駅・路線 | 国土数値情報 鉄道データ N02-24（国土交通省） |
 | 駅別乗降客数 | 国土数値情報 駅別乗降客数データ S12-24（国土交通省）。各駅の最新の年度の値 |
+| 紹介文（駅・市区町村） | ウィキペディア日本語版（CC BY-SA 4.0）。記事の対応づけに Wikidata（CC0） |
 | 人口・面積 | 令和7年国勢調査「都道府県・市区町村別の主な結果」（総務省統計局 / e-Stat） |
 
 注意点：

@@ -35,7 +35,7 @@
       kind: "station", n: s[0], x: s[1], y: s[2], lat: s[3], lng: s[4],
       cid: s[5], p: city.p, cityName: city.n,
       lines: s[6].map((i) => D.lines[i].join(" ")), shin: !!s[7],
-      desc: s[8], pax: s[9], paxYear: s[10],
+      desc: s[8], pax: s[9], paxYear: s[10], wt: s[11],
     };
   });
 
@@ -779,12 +779,13 @@
   }
   function showResult(t, no) {
     $("#rNo").textContent = "No." + String(no).padStart(3, "0");
-    let pref, kana = "", name, phrase, quote = false, stats = "";
+    let pref, kana = "", name, phrase, quote = false, stats = "", desc = "", wt = null;
 
     if (t.kind === "station") {
       pref = `${t.p}　${t.cityName}`;
       name = t.n + "駅";
       phrase = t.desc;
+      wt = t.wt;
       stats += t.pax != null
         ? stat(`1日の乗降客数（${t.paxYear}年度）`, fmt(t.pax), "人")
         : stat("1日の乗降客数", "データなし");
@@ -802,7 +803,10 @@
       name = t.n;
       phrase = t.c || "";
       quote = !!phrase;
-      stats = popStats(cityById[t.id] || t);
+      const c = cityById[t.id] || t;
+      desc = c.w || "";
+      wt = c.wt || null;
+      stats = popStats(c);
     }
 
     $("#rPref").textContent = pref;
@@ -820,6 +824,10 @@
     if (t.shin) nameEl.insertAdjacentHTML("beforeend", '<span class="badge" style="animation-delay:.8s">新幹線</span>');
     $("#rPhrase").textContent = phrase;
     $("#rPhrase").classList.toggle("quote", quote);
+    $("#rDesc").textContent = desc ? desc + "。" : "";
+    $("#rSrc").innerHTML = wt
+      ? `紹介文の出典：<a href="https://ja.wikipedia.org/wiki/${encodeURIComponent(wt)}" target="_blank" rel="noopener">ウィキペディア「${esc(wt)}」</a>（CC BY-SA 4.0）`
+      : "";
     $("#rStats").innerHTML = stats;
     $("#rMeta").textContent = `N ${t.lat.toFixed(4)}°  /  E ${t.lng.toFixed(4)}°` +
       (state.range === "radius" && state.center ? `　・　中心から約${Math.round(distKm(state.center, t))}km` : "");
@@ -827,7 +835,9 @@
     const q = t.kind === "pref" ? t.p : t.kind === "station" ? `${t.n}駅 ${t.p}${t.cityName}` : t.p + t.n;
     $("#lMap").href = "https://www.google.com/maps/search/" + encodeURIComponent(q);
     const wq = t.kind === "pref" ? t.p : t.kind === "station" ? `${t.n}駅` : `${t.n} ${t.p}`;
-    $("#lWiki").href = "https://ja.wikipedia.org/w/index.php?search=" + encodeURIComponent(wq);
+    $("#lWiki").href = wt
+      ? "https://ja.wikipedia.org/wiki/" + encodeURIComponent(wt)
+      : "https://ja.wikipedia.org/w/index.php?search=" + encodeURIComponent(wq);
     $("#lSite").href = t.u || "#";
     $("#lSite").style.display = t.kind === "city" && t.u ? "" : "none";
     $("#result").classList.remove("hidden");
