@@ -1,0 +1,9 @@
+{
+  "name": "darts-tabi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ダーツで日本全国の行き先を決めるサイト",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

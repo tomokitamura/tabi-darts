@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60">
+  <!-- 先端が右（x=200）を向いたダーツ。画像差し替え時も同じ向きにしてください -->
+  <defs>
+    <linearGradient id="barrel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff6d6"/>
+      <stop offset=".45" stop-color="#d9a441"/>
+      <stop offset="1" stop-color="#7a4f12"/>
+    </linearGradient>
+    <linearGradient id="flight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff3d6e"/>
+      <stop offset="1" stop-color="#ff8a3d"/>
+    </linearGradient>
+    <linearGradient id="tip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#8c96a8"/>
+    </linearGradient>
+  </defs>
+  <path d="M4 30 L40 4 L70 26 Z" fill="url(#flight)"/>
+  <path d="M4 30 L40 56 L70 34 Z" fill="url(#flight)" opacity=".85"/>
+  <rect x="38" y="27" width="62" height="6" rx="2" fill="#20263a"/>
+  <rect x="96" y="22" width="64" height="16" rx="7" fill="url(#barrel)"/>
+  <g stroke="#6b430f" stroke-width="1.4" opacity=".7">
+    <line x1="108" y1="23" x2="108" y2="37"/><line x1="114" y1="23" x2="114" y2="37"/>
+    <line x1="120" y1="23" x2="120" y2="37"/><line x1="126" y1="23" x2="126" y2="37"/>
+    <line x1="132" y1="23" x2="132" y2="37"/>
+  </g>
+  <path d="M160 26 L198 30 L160 34 Z" fill="url(#tip)"/>
+</svg>

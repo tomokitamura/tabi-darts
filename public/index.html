@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TABI DARTS ─ 運命の行き先</title>
+<meta name="description" content="日本地図にダーツを投げて、全国の市区町村・都道府県・駅から次の旅先を決めよう。現在地から半径◯km の指定もできます。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="TABI DARTS ─ ダーツで決める、次の旅">
+<meta property="og:description" content="日本地図にダーツを投げて、全国の市区町村・都道府県・駅から次の旅先を決めよう。">
+<meta property="og:url" content="https://tomokitamura.github.io/tabi-darts/">
+<meta property="og:image" content="https://tomokitamura.github.io/tabi-darts/assets/ogp.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bg"></div>
+<div id="stars"></div>
+
+<header class="top">
+  <div class="brand">
+    <span class="brand-en">TABI&nbsp;DARTS</span>
+    <span class="brand-ja">ダーツで決める、次の旅</span>
+  </div>
+  <div class="counter"><span id="count">0</span> 投目 ／ 対象 <span id="pool">0</span> 地点</div>
+</header>
+
+<main>
+  <section id="stage">
+    <div id="shaker">
+      <svg id="map" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="seaGlow" cx="50%" cy="45%" r="70%">
+            <stop offset="0%" stop-color="#16325c" stop-opacity=".9"/>
+            <stop offset="100%" stop-color="#050b1a" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="landGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#1d4a5e"/>
+            <stop offset="100%" stop-color="#123345"/>
+          </linearGradient>
+          <linearGradient id="hitGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#ffe08a"/>
+            <stop offset="100%" stop-color="#f29d38"/>
+          </linearGradient>
+          <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation="3" result="b"/>
+            <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <!-- 強調範囲の光。ぼかし量はズーム後に画面のピクセル基準で JS から設定 -->
+          <filter id="hlBlur" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur id="hlBlurAmt" stdDeviation="1"/>
+          </filter>
+          <filter id="bigGlow" x="-100%" y="-100%" width="300%" height="300%">
+            <feGaussianBlur stdDeviation="8" result="b"/>
+            <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+        </defs>
+        <rect id="sea" x="-2000" y="-2000" width="5000" height="5000" fill="url(#seaGlow)"/>
+        <g id="grid"></g>
+        <g id="prefs"></g>
+        <g id="radius" style="display:none">
+          <circle id="radArea" class="rad-area"/>
+          <circle id="radCenter" class="rad-center"/>
+        </g>
+        <path id="dotsOff" class="dots off"/>
+        <path id="dotsOn" class="dots"/>
+        <g id="hilite"></g>
+        <g id="pins"></g>
+        <g id="fx"></g>
+        <g id="reticle" style="display:none">
+          <circle r="26" class="ret-ring"/>
+          <circle r="14" class="ret-ring2"/>
+          <path d="M-38 0H-18M18 0H38M0 -38V-18M0 18V38" class="ret-cross"/>
+          <circle r="2.5" class="ret-dot"/>
+        </g>
+        <g id="stuck"></g>
+      </svg>
+    </div>
+
+    <div id="hoverLabel"></div>
+    <div id="flash"></div>
+    <div id="bigText"></div>
+    <canvas id="confetti"></canvas>
+    <img id="flyDart" alt="" src="">
+
+    <div id="controls">
+      <button id="throwBtn" class="throw">
+        <span class="throw-main">ダーツを投げる</span>
+        <span class="throw-sub">SPACE / ENTER</span>
+      </button>
+    </div>
+  </section>
+
+  <aside id="side">
+    <div class="panel">
+      <h3>モード</h3>
+      <div class="seg three" id="modeSeg">
+        <button data-mode="city" class="on">市区町村</button>
+        <button data-mode="pref">都道府県</button>
+        <button data-mode="station">駅</button>
+      </div>
+      <label class="check"><input type="checkbox" id="wardChk" checked> 政令市は「区」まで決める</label>
+      <label class="check"><input type="checkbox" id="soundChk" checked> 効果音</label>
+    </div>
+    <div class="panel">
+      <h3>範囲</h3>
+      <div class="seg" id="rangeSeg">
+        <button data-range="region" class="on">地方で選ぶ</button>
+        <button data-range="radius">現在地から半径</button>
+      </div>
+      <div id="regionBox">
+        <div class="chips" id="regionChips"></div>
+      </div>
+      <div id="radiusBox" style="display:none">
+        <div class="rad-row">
+          <span>半径</span><b id="radKm">50 km</b>
+        </div>
+        <input type="range" id="radSlider" min="0" max="10" step="1" value="5">
+        <button id="locBtn" class="mini wide">📍 現在地を取得し直す</button>
+        <p id="radStatus" class="hint">地図をクリックすると中心を変えられます</p>
+      </div>
+    </div>
+    <div class="panel grow">
+      <h3>旅の記録 <button id="clearHist" class="mini">クリア</button></h3>
+      <ol id="history"></ol>
+    </div>
+    <button id="creditBtn" class="credit-link">データ出典・ライセンス</button>
+  </aside>
+</main>
+
+<div id="credits" class="hidden">
+  <div class="card credit-card">
+    <h2>データ出典・ライセンス</h2>
+    <ul>
+      <li>市区町村の位置・読みがな・キャッチフレーズ：<a href="https://github.com/code4fukui/localgovjp" target="_blank" rel="noopener">code4fukui/localgovjp</a></li>
+      <li>都道府県の境界：<a href="https://github.com/dataofjapan/land" target="_blank" rel="noopener">dataofjapan/land</a></li>
+      <li>市区町村の境界：<a href="https://github.com/smartnews-smri/japan-topography" target="_blank" rel="noopener">smartnews-smri/japan-topography</a>（「国土数値情報（行政区域データ）」（国土交通省）を加工）</li>
+      <li>駅・路線：「国土数値情報（鉄道データ N02）」（国土交通省）を加工して作成</li>
+      <li>駅別乗降客数：「国土数値情報（駅別乗降客数データ S12）」（国土交通省）を加工して作成</li>
+      <li>人口・面積：「令和7年国勢調査 都道府県・市区町村別の主な結果」（総務省統計局）を加工して作成</li>
+    </ul>
+    <p class="note">数値は各データの集計時点のものです。地図は表示用に簡略化しています。</p>
+    <div class="r-actions"><button id="creditClose" class="ghost">閉じる</button></div>
+  </div>
+</div>
+
+<div id="result" class="hidden">
+  <div class="card">
+    <div class="stamp">行き先決定</div>
+    <div class="ticket-head">
+      <span>BOARDING&nbsp;PASS</span><span id="rNo">No.001</span>
+    </div>
+    <div class="r-pref" id="rPref"></div>
+    <div class="r-kana" id="rKana"></div>
+    <div class="r-name" id="rName"></div>
+    <div class="r-phrase" id="rPhrase"></div>
+    <div class="r-stats" id="rStats"></div>
+    <div class="r-meta" id="rMeta"></div>
+    <div class="r-links">
+      <a id="lMap" target="_blank" rel="noopener">Googleマップ</a>
+      <a id="lWiki" target="_blank" rel="noopener">Wikipedia</a>
+      <a id="lSite" target="_blank" rel="noopener">公式サイト</a>
+    </div>
+    <div class="r-actions">
+      <button id="againBtn" class="throw small"><span class="throw-main">もう一投！</span></button>
+      <button id="closeBtn" class="ghost">地図を見る</button>
+    </div>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,909 @@
+(() => {
+  "use strict";
+  const D = window.JAPAN_DATA;
+  const NS = "http://www.w3.org/2000/svg";
+  const $ = (s) => document.querySelector(s);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const rand = (a) => a[Math.floor(Math.random() * a.length)];
+  const fmt = (n) => Number(n).toLocaleString("ja-JP");
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const ease = {
+    inOut: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+    out: (t) => 1 - Math.pow(1 - t, 3),
+    in: (t) => t * t,
+  };
+
+  const map = $("#map");
+  const stage = $("#stage");
+  const BASE_VB = [-20, -20, D.width + 40, D.height + 40];
+  let vb = BASE_VB.slice();
+  const setVB = (v) => { vb = v; map.setAttribute("viewBox", v.join(" ")); };
+  setVB(vb);
+
+  // ---------------- データの下ごしらえ ----------------
+  const cityById = {};
+  D.cities.forEach((c) => (cityById[c.id] = c));
+  const prefByName = {};
+  D.prefs.forEach((p) => (prefByName[p.name] = p));
+  const stations = D.stations.map((s) => {
+    const city = cityById[s[5]];
+    return {
+      kind: "station", n: s[0], x: s[1], y: s[2], lat: s[3], lng: s[4],
+      cid: s[5], p: city.p, cityName: city.n,
+      lines: s[6].map((i) => D.lines[i].join(" ")), shin: !!s[7],
+      desc: s[8], pax: s[9], paxYear: s[10],
+    };
+  });
+
+  // ---------------- 地域 ----------------
+  const REGIONS = {
+    "北海道": ["北海道"],
+    "東北": ["青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県"],
+    "関東": ["茨城県", "栃木県", "群馬県", "埼玉県", "千葉県", "東京都", "神奈川県"],
+    "中部": ["新潟県", "富山県", "石川県", "福井県", "山梨県", "長野県", "岐阜県", "静岡県", "愛知県"],
+    "近畿": ["三重県", "滋賀県", "京都府", "大阪府", "兵庫県", "奈良県", "和歌山県"],
+    "中国": ["鳥取県", "島根県", "岡山県", "広島県", "山口県"],
+    "四国": ["徳島県", "香川県", "愛媛県", "高知県"],
+    "九州・沖縄": ["福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県"],
+  };
+  const activeRegions = new Set(Object.keys(REGIONS));
+  const RADII = [5, 10, 20, 30, 50, 80, 100, 150, 200, 300, 500];
+
+  // ---------------- 設定 ----------------
+  const state = {
+    mode: "city",      // city | pref | station
+    range: "region",   // region | radius
+    center: null,      // {lat, lng}
+    radiusKm: 50,
+    wards: true,
+    sound: true,
+    busy: false,
+    history: JSON.parse(localStorage.getItem("tabidarts.history2") || "[]"),
+  };
+
+  // ---------------- 地図の描画 ----------------
+  const mercY = (la) => Math.log(Math.tan(Math.PI / 4 + (la * Math.PI) / 360));
+  const proj = (lng, lat) => [
+    ((lng - D.proj.lng0) * Math.PI / 180) * D.proj.k,
+    (mercY(D.proj.lat1) - mercY(lat)) * D.proj.k,
+  ];
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+
+  const grid = $("#grid");
+  for (let lng = 124; lng <= 154; lng += 2) {
+    const [x] = proj(lng, 30);
+    el("line", { x1: x, x2: x, y1: -400, y2: D.height + 400 }, grid);
+    el("text", { x: x + 2, y: D.height + 12 }, grid).textContent = lng + "°E";
+  }
+  for (let lat = 24; lat <= 46; lat += 2) {
+    const [, y] = proj(130, lat);
+    el("line", { x1: -400, x2: D.width + 400, y1: y, y2: y }, grid);
+    el("text", { x: -16, y: y - 2 }, grid).textContent = lat + "°N";
+  }
+
+  const prefEls = {};
+  const gPrefs = $("#prefs");
+  const hover = $("#hoverLabel");
+  for (const p of D.prefs) {
+    const path = el("path", { d: p.d, class: "pref" }, gPrefs);
+    prefEls[p.name] = path;
+    path.addEventListener("mousemove", (e) => {
+      const r = stage.getBoundingClientRect();
+      hover.textContent = p.name;
+      hover.style.left = e.clientX - r.left + 14 + "px";
+      hover.style.top = e.clientY - r.top + 10 + "px";
+      hover.style.opacity = 1;
+    });
+    path.addEventListener("mouseleave", () => (hover.style.opacity = 0));
+  }
+
+  // ---------------- 距離 ----------------
+  function distKm(a, b) {
+    const r = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+    return 12742 * Math.asin(Math.sqrt(h));
+  }
+  const kmToUnits = (km, lat) => (km / (6371 * Math.cos((lat * Math.PI) / 180))) * D.proj.k;
+
+  // ---------------- 抽選対象 ----------------
+  function prefsInRegions() {
+    const s = new Set();
+    for (const r of activeRegions) REGIONS[r].forEach((p) => s.add(p));
+    return s;
+  }
+  function baseCities() {
+    return D.cities.filter((c) => (state.wards ? c.t !== "parent" : c.t !== "ward"));
+  }
+  // 現在のモード・範囲で抽選できる地点
+  function currentPool() {
+    const items = state.mode === "station" ? stations : baseCities();
+    if (state.range === "radius") {
+      if (!state.center) return [];
+      return items.filter((i) => distKm(state.center, i) <= state.radiusKm);
+    }
+    const ok = prefsInRegions();
+    return items.filter((i) => ok.has(i.p));
+  }
+  function poolSize(pool) {
+    return state.mode === "pref" ? new Set(pool.map((c) => c.p)).size : pool.length;
+  }
+  function pickTarget(pool) {
+    if (state.mode === "pref") {
+      // 都道府県を等確率で選び、その中の地点に刺さる
+      const pref = rand([...new Set(pool.map((c) => c.p))]);
+      const c = rand(pool.filter((x) => x.p === pref));
+      return { kind: "pref", p: pref, x: c.x, y: c.y, lat: c.lat, lng: c.lng };
+    }
+    if (state.mode === "station") return { ...rand(pool) };
+    return { ...rand(pool), kind: "city" };
+  }
+
+  function dotsPath(items) {
+    let s = "";
+    for (const i of items) s += `M${i.x} ${i.y}h0`;
+    return s;
+  }
+  function refreshFilters() {
+    const all = state.mode === "station" ? stations : baseCities();
+    const pool = currentPool();
+    const on = new Set(pool);
+    $("#dotsOn").setAttribute("d", dotsPath(pool));
+    $("#dotsOff").setAttribute("d", dotsPath(all.filter((i) => !on.has(i))));
+    ["#dotsOn", "#dotsOff"].forEach((id) => $(id).classList.toggle("station", state.mode === "station"));
+    const prefsOn = new Set(pool.map((i) => i.p));
+    for (const name in prefEls) prefEls[name].classList.toggle("dim", !prefsOn.has(name));
+    const n = poolSize(pool);
+    $("#pool").textContent = fmt(n);
+    $("#throwBtn").disabled = n === 0 || state.busy;
+    drawRadius();
+  }
+
+  // ---------------- 半径の表示 ----------------
+  function drawRadius() {
+    const g = $("#radius");
+    if (state.range !== "radius" || !state.center) { g.style.display = "none"; return; }
+    g.style.display = "";
+    const [x, y] = proj(state.center.lng, state.center.lat);
+    const r = kmToUnits(state.radiusKm, state.center.lat);
+    for (const id of ["#radArea", "#radCenter"]) {
+      $(id).setAttribute("cx", x);
+      $(id).setAttribute("cy", y);
+    }
+    $("#radArea").setAttribute("r", r);
+    updateScaled();
+  }
+  // 中心(cx,cy)・幅高さ(w,h)をステージの縦横比に合わせた viewBox にする
+  function fitBox(cx, cy, w, h, minW = 20) {
+    const r = stage.getBoundingClientRect();
+    const ar = r.width / r.height;
+    w = Math.max(w, minW);
+    h = Math.max(h, minW / ar);
+    if (w / h > ar) h = w / ar; else w = h * ar;
+    return [cx - w / 2, cy - h / 2, w, h];
+  }
+  function homeBox() {
+    if (state.range === "radius" && state.center) {
+      const [x, y] = proj(state.center.lng, state.center.lat);
+      const r = kmToUnits(state.radiusKm, state.center.lat) * 1.25;
+      return fitBox(x, y, r * 2, r * 2, 8);
+    }
+    return regionBox();
+  }
+  // 地方で絞ったときは、選んだ都道府県がちょうど画面いっぱいに映る枠にする。
+  // 離島で枠が広がりすぎないよう、各都道府県の一番大きな島（本土側）を基準にする
+  const prefMainBox = {};
+  function regionBox() {
+    const prefs = prefsInRegions();
+    if (prefs.size === 0 || prefs.size === D.prefs.length) return BASE_VB;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const name of prefs) {
+      const b = (prefMainBox[name] ||= mainBBox(prefByName[name].d));
+      x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
+      x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+    }
+    return fitBox((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * 1.12, (y1 - y0) * 1.12, 20);
+  }
+  const inView = (i, box, m = 0) =>
+    i.x >= box[0] + m && i.x <= box[0] + box[2] - m && i.y >= box[1] + m && i.y <= box[1] + box[3] - m;
+  // 結果カードが出ていない・投げていないときだけ、表示範囲を合わせ直す
+  function refocus() {
+    if (!state.busy && $("#result").classList.contains("hidden")) {
+      clearHit();
+      zoomTo(homeBox(), 800);
+    }
+  }
+
+  // ---------------- UI ----------------
+  const chips = $("#regionChips");
+  const allChip = document.createElement("button");
+  allChip.className = "chip on";
+  allChip.textContent = "全国";
+  allChip.onclick = () => {
+    const all = activeRegions.size === Object.keys(REGIONS).length;
+    activeRegions.clear();
+    if (!all) Object.keys(REGIONS).forEach((r) => activeRegions.add(r));
+    syncChips();
+  };
+  chips.appendChild(allChip);
+  const regionChips = Object.keys(REGIONS).map((r) => {
+    const b = document.createElement("button");
+    b.className = "chip on";
+    b.textContent = r;
+    b.onclick = () => {
+      activeRegions.has(r) ? activeRegions.delete(r) : activeRegions.add(r);
+      syncChips();
+    };
+    chips.appendChild(b);
+    return [r, b];
+  });
+  function syncChips() {
+    regionChips.forEach(([r, b]) => b.classList.toggle("on", activeRegions.has(r)));
+    allChip.classList.toggle("on", activeRegions.size === Object.keys(REGIONS).length);
+    refreshFilters();
+    refocus();
+  }
+  function segment(sel, attr, fn) {
+    const btns = document.querySelectorAll(sel + " button");
+    btns.forEach((b) => {
+      b.onclick = () => {
+        if (state.busy) return;
+        btns.forEach((x) => x.classList.toggle("on", x === b));
+        fn(b.dataset[attr]);
+      };
+    });
+  }
+  segment("#modeSeg", "mode", (m) => {
+    state.mode = m;
+    $("#wardChk").disabled = m !== "city";
+    clearHit();
+    refreshFilters();
+  });
+  function setRange(r) {
+    state.range = r;
+    $("#regionBox").style.display = r === "region" ? "" : "none";
+    $("#radiusBox").style.display = r === "radius" ? "" : "none";
+    refreshFilters();
+  }
+  segment("#rangeSeg", "range", (r) => {
+    setRange(r);
+    hideResult();
+    clearHit();
+    if (r === "radius" && !state.center) locate();
+    zoomTo(homeBox(), 800);
+  });
+  $("#radSlider").oninput = (e) => {
+    state.radiusKm = RADII[+e.target.value];
+    $("#radKm").textContent = state.radiusKm + " km";
+    refreshFilters();
+  };
+  $("#radSlider").onchange = () => { if (!state.busy) zoomTo(homeBox(), 600); };
+  $("#locBtn").onclick = () => locate();
+  $("#wardChk").onchange = (e) => { state.wards = e.target.checked; refreshFilters(); };
+  $("#soundChk").onchange = (e) => { state.sound = e.target.checked; };
+
+  function setStatus(msg, err) {
+    const s = $("#radStatus");
+    s.textContent = msg;
+    s.classList.toggle("err", !!err);
+  }
+  function setCenter(lat, lng, label) {
+    state.center = { lat, lng };
+    localStorage.setItem("tabidarts.center", JSON.stringify(state.center));
+    setStatus(`中心：${label}（地図をクリックで変更）`);
+    refreshFilters();
+    if (!state.busy) zoomTo(homeBox(), 800);
+  }
+  function locate() {
+    const fail = (msg) => {
+      const saved = JSON.parse(localStorage.getItem("tabidarts.center") || "null");
+      if (saved && !state.center) setCenter(saved.lat, saved.lng, "前回の中心");
+      setStatus(msg + "。地図をクリックして中心を選んでください", true);
+    };
+    if (!navigator.geolocation) return fail("このブラウザは位置情報に対応していません");
+    setStatus("現在地を取得中…");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => setCenter(pos.coords.latitude, pos.coords.longitude, "現在地"),
+      () => fail("現在地を取得できませんでした"),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 }
+    );
+  }
+  // 半径モードでは地図クリックで中心を指定できる
+  map.addEventListener("click", (e) => {
+    if (state.range !== "radius" || state.busy || !$("#result").classList.contains("hidden")) return;
+    const pt = map.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const p = pt.matrixTransform(map.getScreenCTM().inverse());
+    const lng = ((p.x / D.proj.k) * 180) / Math.PI + D.proj.lng0;
+    const lat = ((2 * Math.atan(Math.exp(mercY(D.proj.lat1) - p.y / D.proj.k)) - Math.PI / 2) * 180) / Math.PI;
+    clearHit();
+    setCenter(lat, lng, `北緯${lat.toFixed(2)}° 東経${lng.toFixed(2)}°`);
+  });
+
+  // ---------------- 効果音（WebAudioで合成） ----------------
+  let ac;
+  const audio = () => (ac ||= new (window.AudioContext || window.webkitAudioContext)());
+  function tone(freq, dur, type = "square", vol = 0.08, slide = 0) {
+    if (!state.sound) return;
+    const a = audio(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(a.destination);
+    o.start(t);
+    o.stop(t + dur);
+  }
+  function noise(dur, vol = 0.3, from = 800, to = 4000) {
+    if (!state.sound) return;
+    const a = audio(), t = a.currentTime;
+    const buf = a.createBuffer(1, a.sampleRate * dur, a.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+    const src = a.createBufferSource();
+    src.buffer = buf;
+    const f = a.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.setValueAtTime(from, t);
+    f.frequency.exponentialRampToValueAtTime(to, t + dur);
+    const g = a.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.7);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t);
+  }
+  const sfx = {
+    tick: (i) => tone(520 + i * 40, 0.05, "square", 0.05),
+    lock: () => { tone(880, 0.12, "sawtooth", 0.06); setTimeout(() => tone(1320, 0.2, "sawtooth", 0.06), 90); },
+    whoosh: () => noise(0.5, 0.35, 600, 5000),
+    thud: () => { tone(140, 0.35, "sine", 0.6, 0.3); noise(0.12, 0.5, 2000, 300); },
+    sparkle: () => [1568, 2093, 2637].forEach((f, i) => setTimeout(() => tone(f, 0.25, "sine", 0.05), i * 70)),
+    fanfare: () => {
+      [[523, 0], [659, 0.12], [784, 0.24], [1047, 0.38]].forEach(([f, d]) =>
+        setTimeout(() => { tone(f, 0.5, "triangle", 0.12); tone(f / 2, 0.5, "square", 0.03); }, d * 1000));
+    },
+  };
+
+  // ---------------- 座標変換・アニメーション ----------------
+  function toScreen(x, y) {
+    const pt = map.createSVGPoint();
+    pt.x = x;
+    pt.y = y;
+    const p = pt.matrixTransform(map.getScreenCTM());
+    const r = stage.getBoundingClientRect();
+    return { x: p.x - r.left, y: p.y - r.top, gx: p.x, gy: p.y };
+  }
+  const unitsPerPx = () => 1 / map.getScreenCTM().a;
+
+  function tween(dur, fn, e = ease.inOut) {
+    return new Promise((res) => {
+      const t0 = performance.now();
+      const step = (now) => {
+        const t = Math.min(1, (now - t0) / dur);
+        fn(e(t), t);
+        t < 1 ? requestAnimationFrame(step) : res();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+
+  // ---------------- ダーツ画像（assets/dart.png があれば優先） ----------------
+  let dartSrc = "assets/dart-default.svg";
+  let dartRatio = 60 / 200;
+  const probe = new Image();
+  probe.onload = () => { dartSrc = "assets/dart.png"; dartRatio = probe.naturalHeight / probe.naturalWidth; $("#flyDart").src = dartSrc; };
+  probe.src = "assets/dart.png";
+  $("#flyDart").src = dartSrc;
+  const DART_W = 220;
+
+  // ---------------- パーティクル ----------------
+  const cv = $("#confetti");
+  const ctx = cv.getContext("2d");
+  let parts = [];
+  const resize = () => { cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; };
+  resize();
+  addEventListener("resize", resize);
+  function burst(x, y, n, kind) {
+    const colors = ["#ffd36b", "#ff4f7b", "#7ce8ff", "#ffffff", "#a98bff", "#7dff9a"];
+    const wasEmpty = parts.length === 0;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = kind === "spark" ? 4 + Math.random() * 9 : 6 + Math.random() * 12;
+      parts.push({
+        x, y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s - (kind === "spark" ? 2 : 8),
+        life: 1,
+        decay: kind === "spark" ? 0.02 + Math.random() * 0.02 : 0.006 + Math.random() * 0.006,
+        size: kind === "spark" ? 2 + Math.random() * 2 : 6 + Math.random() * 6,
+        rot: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4,
+        color: kind === "spark" ? rand(["#fff6d6", "#ffd36b", "#ffb05c"]) : rand(colors),
+        kind,
+      });
+    }
+    if (wasEmpty) requestAnimationFrame(loop);
+  }
+  function loop() {
+    const dpr = devicePixelRatio;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    parts = parts.filter((p) => p.life > 0);
+    for (const p of parts) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += p.kind === "spark" ? 0.25 : 0.32;
+      p.vx *= p.kind === "spark" ? 0.96 : 0.985;
+      p.rot += p.vr;
+      p.life -= p.decay;
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      if (p.kind === "spark") {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * p.life + 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+        ctx.restore();
+      }
+    }
+    if (parts.length) requestAnimationFrame(loop);
+    else ctx.clearRect(0, 0, innerWidth, innerHeight);
+  }
+
+  // ---------------- 演出パーツ ----------------
+  const reticle = $("#reticle");
+  const gFx = $("#fx");
+  const gStuck = $("#stuck");
+  const gHi = $("#hilite");
+  const gPins = $("#pins");
+  let stuckDart = null;
+  let stuckPos = null;
+
+  function placeReticle(x, y) {
+    reticle.setAttribute("transform", `translate(${x},${y}) scale(${unitsPerPx()})`);
+  }
+
+  function shockwave(x, y) {
+    for (let i = 0; i < 3; i++) {
+      const c = el("circle", { cx: x, cy: y, r: 0, class: "shock" }, gFx);
+      setTimeout(() => {
+        const maxR = 160 * unitsPerPx();
+        tween(900, (e) => {
+          c.setAttribute("r", e * maxR);
+          c.setAttribute("stroke-width", 4 * (1 - e) + 0.5);
+          c.setAttribute("opacity", 1 - e);
+        }, ease.out).then(() => c.remove());
+      }, i * 140);
+    }
+  }
+
+  // 画面上で一定の大きさに見せたい要素を、ズームに合わせて更新
+  function updateScaled() {
+    const s = unitsPerPx();
+    if (stuckDart) stuckDart.setAttribute("transform", `translate(${stuckPos.x},${stuckPos.y}) rotate(${stuckPos.a}) scale(${s})`);
+    $("#radCenter").setAttribute("r", 5 * s);
+    gPins.querySelectorAll("circle").forEach((c) => c.setAttribute("r", 4 * s));
+    gHi.querySelectorAll(".st-core").forEach((c) => c.setAttribute("r", 6 * s));
+  }
+
+  function setStuck(x, y, angleDeg, widthPx) {
+    gStuck.innerHTML = "";
+    stuckPos = { x, y, a: angleDeg };
+    stuckDart = el("g", {}, gStuck);
+    const wob = el("g", {}, stuckDart);
+    const h = widthPx * dartRatio;
+    el("image", { href: dartSrc, x: -widthPx, y: -h / 2, width: widthPx, height: h }, wob);
+    updateScaled();
+    tween(900, (_, t) => {
+      wob.setAttribute("transform", `rotate(${Math.sin(t * 40) * 7 * (1 - t)})`);
+    }, (t) => t);
+  }
+
+  function restartAnim(node, cls) {
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+  }
+  function flashAt(sx, sy) {
+    const f = $("#flash");
+    f.style.setProperty("--fx", sx + "px");
+    f.style.setProperty("--fy", sy + "px");
+    restartAnim(f, "on");
+  }
+  function bigText(txt) {
+    $("#bigText").textContent = txt;
+    restartAnim($("#bigText"), "on");
+  }
+
+  // ---------------- 市区町村の境界（都道府県ごとに必要なときだけ読む） ----------------
+  // 読み込み時に各市区町村の外接矩形も計算しておき、ズーム後は画面内の境界だけ描く
+  const muniCache = {};
+  function loadMuni(prefName) {
+    const pc = String(prefByName[prefName].id).padStart(2, "0");
+    if (!muniCache[pc]) {
+      muniCache[pc] = fetch(`muni/${pc}.json`)
+        .then((r) => r.json())
+        .then((m) => {
+          const boxes = {};
+          for (const code in m) boxes[code] = fullBBox(m[code]);
+          return { paths: m, boxes };
+        })
+        .catch(() => ({ paths: {}, boxes: {} }));
+    }
+    return muniCache[pc];
+  }
+  function fullBBox(d) {
+    const nums = d.replace(/[MZ]/g, ",").split(/[L,]/).filter(Boolean).map(Number);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i + 1 < nums.length; i += 2) {
+      if (nums[i] < x0) x0 = nums[i];
+      if (nums[i] > x1) x1 = nums[i];
+      if (nums[i + 1] < y0) y0 = nums[i + 1];
+      if (nums[i + 1] > y1) y1 = nums[i + 1];
+    }
+    return [x0, y0, x1, y1];
+  }
+  // ページを開いて手が空いたときに、全都道府県の境界データを先読みしておく
+  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 300));
+  function prefetchAll(i = 0) {
+    if (i >= D.prefs.length) return;
+    idle(() => loadMuni(D.prefs[i].name).then(() => prefetchAll(i + 1)));
+  }
+  setTimeout(() => prefetchAll(), 1500);
+  // パスの中で一番大きい島の外接矩形（離島で枠が広がりすぎないように）
+  function mainBBox(d) {
+    let best = null;
+    for (const sub of d.split("M").filter(Boolean)) {
+      const nums = sub.replace(/Z/g, "").split(/[L,]/).map(Number);
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        x0 = Math.min(x0, nums[i]); x1 = Math.max(x1, nums[i]);
+        y0 = Math.min(y0, nums[i + 1]); y1 = Math.max(y1, nums[i + 1]);
+      }
+      const a = (x1 - x0) * (y1 - y0);
+      if (!best || a > best.a) best = { x0, y0, x1, y1, a };
+    }
+    return best;
+  }
+  function boxAround(b, x, y, k, minW) {
+    const x0 = Math.min(b.x0, x), y0 = Math.min(b.y0, y), x1 = Math.max(b.x1, x), y1 = Math.max(b.y1, y);
+    return fitBox((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * k, (y1 - y0) * k, minW);
+  }
+
+  // 当たった範囲（ズーム枠と、強調する形）を求める
+  async function hitArea(t) {
+    const muni = await loadMuni(t.p);
+    if (t.kind === "city" && muni.paths[t.id]) {
+      const d = muni.paths[t.id];
+      return { d, muni, box: boxAround(mainBBox(d), t.x, t.y, 1.9, 14) };
+    }
+    if (t.kind === "pref") {
+      const d = prefByName[t.p].d;
+      return { d, muni, pref: true, box: boxAround(mainBBox(d), t.x, t.y, 1.35, 30) };
+    }
+    return { d: null, muni, box: fitBox(t.x, t.y, 14, 14, 14) };
+  }
+
+  // 強調表示：周りの市区町村の境界 → 当たった範囲をピンクで描き込み → 塗り → 脈打つ
+  function drawHighlight(t, area) {
+    gHi.innerHTML = "";
+    const pe = prefEls[t.p];
+    if (pe) { pe.classList.remove("hit"); pe.classList.add("hit-soft"); }
+    // 画面に映っている市区町村の境界だけ描く（北海道などで重くならないように）
+    const [vx, vy, vw, vh] = vb;
+    let lines = "";
+    for (const code in area.muni.paths) {
+      const b = area.muni.boxes[code];
+      if (b[2] >= vx && b[0] <= vx + vw && b[3] >= vy && b[1] <= vy + vh) lines += area.muni.paths[code];
+    }
+    el("path", { class: "muni-line", d: lines }, gHi);
+    if (area.d) {
+      const w = 3 * unitsPerPx();
+      $("#hlBlurAmt").setAttribute("stdDeviation", 5 * unitsPerPx());
+      el("path", { class: "hl-glow", d: area.d, "stroke-width": w * 2 }, gHi);
+      el("path", { class: "hl-area" + (area.pref ? " pref" : ""), d: area.d, pathLength: 1, "stroke-width": w }, gHi);
+      setTimeout(sfx.sparkle, 900);
+    }
+    if (t.kind === "station") {
+      el("circle", { class: "st-core", cx: t.x, cy: t.y, r: 6 * unitsPerPx() }, gHi);
+      const ring = el("circle", { class: "st-ring", cx: t.x, cy: t.y }, gHi);
+      const pulse = () => {
+        if (!ring.isConnected) return;
+        const s = unitsPerPx();
+        tween(1400, (e) => {
+          ring.setAttribute("r", (8 + e * 40) * s);
+          ring.setAttribute("opacity", 1 - e);
+        }, ease.out).then(pulse);
+      };
+      pulse();
+    }
+  }
+  function clearHit() {
+    gHi.innerHTML = "";
+    gStuck.innerHTML = "";
+    stuckDart = null;
+    Object.values(prefEls).forEach((p) => p.classList.remove("hit", "hit-soft", "scan"));
+  }
+
+  // ---------------- メイン演出 ----------------
+  async function throwDart() {
+    const pool = currentPool();
+    if (state.busy || !poolSize(pool)) return;
+    state.busy = true;
+    $("#throwBtn").disabled = true;
+    hideResult();
+    audio();
+
+    clearHit();
+    const home = homeBox();
+    if (vb.join() !== home.join()) await zoomTo(home, 700);
+
+    const target = pickTarget(pool);
+    const areaP = hitArea(target); // 境界データを先読み
+
+    // 当たる地点が画面外（離島など）なら、照準が動き出す前にそこが映るまで広げる
+    if (!inView(target, vb, 30 * unitsPerPx())) {
+      const x0 = Math.min(vb[0], target.x), y0 = Math.min(vb[1], target.y);
+      const x1 = Math.max(vb[0] + vb[2], target.x), y1 = Math.max(vb[1] + vb[3], target.y);
+      await zoomTo(fitBox((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * 1.15, (y1 - y0) * 1.15), 600);
+    }
+    // 1) 照準がルーレットのように駆け回る
+    reticle.style.display = "";
+    let cur = { x: vb[0] + vb[2] / 2, y: vb[1] + vb[3] / 2 };
+    placeReticle(cur.x, cur.y);
+    // 照準は画面に映っている地点の間を動かす（画面外へ飛んでいかないように）
+    const margin = 30 * unitsPerPx();
+    const visible = pool.filter((i) => inView(i, vb, margin));
+    const hopPool = visible.length >= 5 ? visible : pool;
+    const hops = 16;
+    let lastScan = null;
+    for (let i = 0; i <= hops; i++) {
+      const next = i === hops ? target : rand(hopPool);
+      const dur = 70 + Math.pow(i / hops, 2.4) * 420;
+      const from = { ...cur };
+      await tween(dur, (e) => {
+        cur = { x: from.x + (next.x - from.x) * e, y: from.y + (next.y - from.y) * e };
+        placeReticle(cur.x, cur.y);
+      }, ease.out);
+      if (lastScan) lastScan.classList.remove("scan");
+      lastScan = prefEls[next.p];
+      lastScan?.classList.add("scan");
+      sfx.tick(i);
+    }
+    sfx.lock();
+    await sleep(380);
+    reticle.style.display = "none";
+    lastScan?.classList.remove("scan");
+
+    // 2) ダーツが画面手前から飛んでくる
+    const tgt = toScreen(target.x, target.y);
+    const sr = stage.getBoundingClientRect();
+    const start = { x: sr.width + 120, y: sr.height + 160 };
+    const ctrl = { x: (start.x + tgt.x) / 2 + 80, y: Math.min(start.y, tgt.y) - 260 };
+    const fly = $("#flyDart");
+    fly.style.width = DART_W + "px";
+    fly.style.opacity = 1;
+    sfx.whoosh();
+    let lastAngle = 0;
+    await tween(520, (e) => {
+      const u = 1 - e;
+      const x = u * u * start.x + 2 * u * e * ctrl.x + e * e * tgt.x;
+      const y = u * u * start.y + 2 * u * e * ctrl.y + e * e * tgt.y;
+      const dx = 2 * u * (ctrl.x - start.x) + 2 * e * (tgt.x - ctrl.x);
+      const dy = 2 * u * (ctrl.y - start.y) + 2 * e * (tgt.y - ctrl.y);
+      lastAngle = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const scale = 3.2 - 2.65 * e;
+      const h = DART_W * dartRatio;
+      fly.style.transform = `translate(${x - DART_W}px, ${y - h / 2}px) rotate(${lastAngle}deg) scale(${scale})`;
+    }, ease.in);
+    fly.style.opacity = 0;
+
+    // 3) 命中！
+    setStuck(target.x, target.y, lastAngle, DART_W * 0.55);
+    sfx.thud();
+    restartAnim($("#shaker"), "shake");
+    flashAt(tgt.x, tgt.y);
+    shockwave(target.x, target.y);
+    burst(tgt.gx, tgt.gy, 70, "spark");
+    prefEls[target.p]?.classList.add("hit");
+    bigText(rand(["命中！", "決定！", "ここだ！"]));
+    await sleep(900);
+
+    // 4) 当たった場所へズームして、範囲を強調
+    const area = await areaP;
+    await zoomTo(area.box, 1300);
+    drawHighlight(target, area);
+    addHistory(target);
+    await sleep(target.kind === "station" ? 500 : 1500);
+
+    // 5) 結果発表
+    showResult(target, state.history.length);
+    sfx.fanfare();
+    burst(innerWidth / 2, innerHeight * 0.45, 160, "confetti");
+    state.busy = false;
+    $("#throwBtn").disabled = false;
+  }
+
+  // ズームは「拡大率」を等比で変化させる（幅を直線補間すると最後に急に寄ってカクついて見える）。
+  // 中心は拡大の進み具合に合わせて動かすので、目的地へまっすぐ吸い込まれるように見える。
+  let zoomSeq = 0;
+  function zoomTo(target, dur) {
+    const from = vb.slice();
+    const c0 = [from[0] + from[2] / 2, from[1] + from[3] / 2];
+    const c1 = [target[0] + target[2] / 2, target[1] + target[3] / 2];
+    const w0 = from[2], w1 = target[2], ar = from[3] / from[2];
+    const same = Math.abs(Math.log(w1 / w0)) < 1e-3;
+    const seq = ++zoomSeq;
+    map.classList.add("zooming");
+    return tween(dur, (e) => {
+      if (seq !== zoomSeq) return; // 新しいズームが始まったら古い方は止める
+      const w = same ? w0 : w0 * Math.pow(w1 / w0, e);
+      const k = same ? e : (w0 - w) / (w0 - w1);
+      const cx = c0[0] + (c1[0] - c0[0]) * k, cy = c0[1] + (c1[1] - c0[1]) * k;
+      const h = e === 1 ? target[3] : w * ar;
+      setVB([cx - w / 2, cy - h / 2, w, h]);
+      updateScaled();
+    }).then(() => { if (seq === zoomSeq) map.classList.remove("zooming"); });
+  }
+
+  // ---------------- 結果カード ----------------
+  function stat(label, value, unit = "") {
+    return `<div class="stat"><small>${label}</small><b>${value}<i>${unit}</i></b></div>`;
+  }
+  function popStats(o) {
+    let s = "";
+    if (o.pop != null) s += stat("人口（2025年国勢調査）", fmt(o.pop), "人");
+    if (o.dp != null) s += stat("5年間の増減", (o.dp > 0 ? "+" : "") + o.dp, "%");
+    if (o.area) s += stat("面積", fmt(o.area), "km²");
+    return s;
+  }
+  function showResult(t, no) {
+    $("#rNo").textContent = "No." + String(no).padStart(3, "0");
+    let pref, kana = "", name, phrase, quote = false, stats = "";
+
+    if (t.kind === "station") {
+      pref = `${t.p}　${t.cityName}`;
+      name = t.n + "駅";
+      phrase = t.desc;
+      stats += t.pax != null
+        ? stat(`1日の乗降客数（${t.paxYear}年度）`, fmt(t.pax), "人")
+        : stat("1日の乗降客数", "データなし");
+      stats += stat("乗り入れ路線", t.lines.length, "路線");
+      stats += `<div class="stat lines"><small>路線</small><span>${t.lines.map(esc).join("　/　")}</span></div>`;
+    } else if (t.kind === "pref") {
+      const p = prefByName[t.p];
+      pref = "都道府県ダーツ";
+      name = t.p;
+      phrase = p.desc;
+      stats = popStats(p);
+    } else {
+      pref = t.p;
+      kana = t.k;
+      name = t.n;
+      phrase = t.c || "";
+      quote = !!phrase;
+      stats = popStats(cityById[t.id] || t);
+    }
+
+    $("#rPref").textContent = pref;
+    $("#rKana").textContent = kana;
+    const nameEl = $("#rName");
+    nameEl.style.fontSize = name.length > 8 ? "38px" : name.length > 6 ? "46px" : name.length > 5 ? "54px" : "";
+    nameEl.innerHTML = "";
+    [...name].forEach((ch, i) => {
+      const s = document.createElement("span");
+      s.textContent = ch;
+      s.style.animationDelay = 0.25 + i * 0.09 + "s";
+      nameEl.appendChild(s);
+    });
+    if (t.shin) nameEl.insertAdjacentHTML("beforeend", '<span class="badge" style="animation-delay:.8s">新幹線</span>');
+    $("#rPhrase").textContent = phrase;
+    $("#rPhrase").classList.toggle("quote", quote);
+    $("#rStats").innerHTML = stats;
+    $("#rMeta").textContent = `N ${t.lat.toFixed(4)}°  /  E ${t.lng.toFixed(4)}°` +
+      (state.range === "radius" && state.center ? `　・　中心から約${Math.round(distKm(state.center, t))}km` : "");
+
+    const q = t.kind === "pref" ? t.p : t.kind === "station" ? `${t.n}駅 ${t.p}${t.cityName}` : t.p + t.n;
+    $("#lMap").href = "https://www.google.com/maps/search/" + encodeURIComponent(q);
+    const wq = t.kind === "pref" ? t.p : t.kind === "station" ? `${t.n}駅` : `${t.n} ${t.p}`;
+    $("#lWiki").href = "https://ja.wikipedia.org/w/index.php?search=" + encodeURIComponent(wq);
+    $("#lSite").href = t.u || "#";
+    $("#lSite").style.display = t.kind === "city" && t.u ? "" : "none";
+    $("#result").classList.remove("hidden");
+  }
+  function hideResult() { $("#result").classList.add("hidden"); }
+
+  // ---------------- 履歴 ----------------
+  function renderHistory() {
+    const ol = $("#history");
+    ol.innerHTML = "";
+    gPins.innerHTML = "";
+    state.history.slice().reverse().forEach((h, idx) => {
+      const li = document.createElement("li");
+      const no = state.history.length - idx;
+      li.innerHTML = `<span class="no">#${String(no).padStart(3, "0")}</span><span><b></b><span class="pl"></span></span>`;
+      li.querySelector("b").textContent = h.kind === "pref" ? h.p : h.kind === "station" ? h.n + "駅" : h.n;
+      li.querySelector(".pl").textContent = h.kind === "pref" ? "都道府県" : h.kind === "station" ? `${h.p}${h.cityName}` : h.p;
+      li.onclick = async () => {
+        if (state.busy) return;
+        state.busy = true;
+        hideResult();
+        clearHit();
+        prefEls[h.p]?.classList.add("hit");
+        const area = await hitArea(h);
+        await zoomTo(area.box, 900);
+        drawHighlight(h, area);
+        await sleep(h.kind === "station" ? 300 : 1200);
+        showResult(h, no);
+        state.busy = false;
+      };
+      ol.appendChild(li);
+      el("circle", { cx: h.x, cy: h.y, r: 4, class: "pin" }, gPins);
+    });
+    $("#count").textContent = state.history.length;
+    updateScaled();
+  }
+  function addHistory(t) {
+    state.history.push(t);
+    if (state.history.length > 200) state.history.shift();
+    localStorage.setItem("tabidarts.history2", JSON.stringify(state.history));
+    renderHistory();
+  }
+  $("#clearHist").onclick = () => {
+    if (!confirm("旅の記録をすべて消しますか？")) return;
+    state.history = [];
+    localStorage.removeItem("tabidarts.history2");
+    renderHistory();
+  };
+
+  // ---------------- 操作 ----------------
+  $("#throwBtn").onclick = throwDart;
+  $("#againBtn").onclick = throwDart;
+  $("#creditBtn").onclick = () => $("#credits").classList.remove("hidden");
+  $("#creditClose").onclick = () => $("#credits").classList.add("hidden");
+  $("#credits").onclick = (e) => { if (e.target.id === "credits") $("#credits").classList.add("hidden"); };
+  $("#closeBtn").onclick = () => {
+    hideResult();
+    if (!state.busy) zoomTo(homeBox(), 900);
+  };
+  addEventListener("keydown", (e) => {
+    if ((e.code === "Space" || e.code === "Enter") && !["BUTTON", "INPUT", "A"].includes(e.target.tagName)) {
+      e.preventDefault();
+      throwDart();
+    }
+    if (e.code === "Escape") $("#closeBtn").click();
+  });
+  addEventListener("resize", updateScaled);
+
+  refreshFilters();
+  renderHistory();
+
+  // 動作確認用：#auto で自動1投（#auto-pref / #auto-station でモード指定）
+  // #radius=緯度,経度,km を付けると半径モードで開始
+  const hash = location.hash;
+  const rm = hash.match(/radius=([\d.]+),([\d.]+),(\d+)/);
+  if (rm) {
+    document.querySelectorAll("#rangeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.range === "radius"));
+    state.radiusKm = +rm[3];
+    $("#radKm").textContent = state.radiusKm + " km";
+    setRange("radius");
+    setCenter(+rm[1], +rm[2], "指定地点");
+  }
+  const am = hash.match(/auto(?:-(city|pref|station))?/);
+  if (am) {
+    if (am[1]) document.querySelector(`#modeSeg [data-mode="${am[1]}"]`).click();
+    setTimeout(throwDart, 1200);
+  }
+})();
