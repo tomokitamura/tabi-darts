@@ -2,7 +2,8 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040915">
 <title>TABI DARTS ─ 運命の行き先</title>
 <meta name="description" content="日本地図にダーツを投げて、全国の市区町村・都道府県・駅から次の旅先を決めよう。現在地から半径◯km の指定もできます。">
 <meta property="og:type" content="website">
@@ -22,7 +23,10 @@
     <span class="brand-en">TABI&nbsp;DARTS</span>
     <span class="brand-ja">ダーツで決める、次の旅</span>
   </div>
-  <div class="counter"><span id="count">0</span> 投目 ／ 対象 <span id="pool">0</span> 地点</div>
+  <div class="top-right">
+    <div class="counter"><span id="count">0</span> 投目 ／ 対象 <span id="pool">0</span> 地点</div>
+    <button id="menuBtn" class="menu-btn" aria-label="設定と旅の記録">⚙ 設定・記録</button>
+  </div>
 </header>
 
 <main>
@@ -91,7 +95,9 @@
     </div>
   </section>
 
+  <div id="drawerShade"></div>
   <aside id="side">
+    <div class="drawer-handle"></div>
     <div class="panel">
       <h3>モード</h3>
       <div class="seg three" id="modeSeg">

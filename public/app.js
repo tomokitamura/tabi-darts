@@ -13,6 +13,10 @@
     in: (t) => t * t,
   };
 
+  // スマホ・縦長画面かどうか（CSS のメディアクエリと同じ条件）
+  const MOBILE_MQ = matchMedia("(max-width: 760px), (max-width: 1024px) and (orientation: portrait)");
+  const isMobile = () => MOBILE_MQ.matches;
+
   const map = $("#map");
   const stage = $("#stage");
   const BASE_VB = [-20, -20, D.width + 40, D.height + 40];
@@ -200,9 +204,13 @@
   const prefMainBox = {};
   function regionBox() {
     const prefs = prefsInRegions();
-    if (prefs.size === 0 || prefs.size === D.prefs.length) return BASE_VB;
+    if (prefs.size === 0) return BASE_VB;
+    // PCの横長画面で「全国」のときは、これまでどおり日本全体（小笠原まで）を映す
+    if (prefs.size === D.prefs.length && !isMobile()) return BASE_VB;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const name of prefs) {
+    // スマホで「全国」のときは、沖縄を除いた4島を画面いっぱいに（沖縄に当たれば自動で引いて映す）
+    const names = prefs.size === D.prefs.length ? [...prefs].filter((n) => n !== "沖縄県") : prefs;
+    for (const name of names) {
       const b = (prefMainBox[name] ||= mainBBox(prefByName[name].d));
       x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
       x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
@@ -403,7 +411,7 @@
   probe.onload = () => { dartSrc = "assets/dart.png"; dartRatio = probe.naturalHeight / probe.naturalWidth; $("#flyDart").src = dartSrc; };
   probe.src = "assets/dart.png";
   $("#flyDart").src = dartSrc;
-  const DART_W = 220;
+  let DART_W = isMobile() ? 140 : 220;
 
   // ---------------- パーティクル ----------------
   const cv = $("#confetti");
@@ -800,7 +808,8 @@
     $("#rPref").textContent = pref;
     $("#rKana").textContent = kana;
     const nameEl = $("#rName");
-    nameEl.style.fontSize = name.length > 8 ? "38px" : name.length > 6 ? "46px" : name.length > 5 ? "54px" : "";
+    const sizes = isMobile() ? [26, 30, 36] : [38, 46, 54];
+    nameEl.style.fontSize = name.length > 8 ? sizes[0] + "px" : name.length > 6 ? sizes[1] + "px" : name.length > 5 ? sizes[2] + "px" : "";
     nameEl.innerHTML = "";
     [...name].forEach((ch, i) => {
       const s = document.createElement("span");
@@ -887,8 +896,24 @@
   });
   addEventListener("resize", updateScaled);
 
+  // ---------------- スマホ：設定・記録パネル ----------------
+  const closeDrawer = () => document.body.classList.remove("drawer-open");
+  $("#menuBtn").onclick = () => document.body.classList.toggle("drawer-open");
+  $("#drawerShade").onclick = closeDrawer;
+  document.querySelector(".drawer-handle").onclick = closeDrawer;
+  $("#throwBtn").addEventListener("click", closeDrawer, true);
+  // 記録をタップしたらパネルを閉じて地図を見せる
+  $("#history").addEventListener("click", closeDrawer);
+  // 画面の向き・サイズが変わったら表示範囲を合わせ直す
+  MOBILE_MQ.addEventListener("change", () => {
+    DART_W = isMobile() ? 140 : 220;
+    if (!isMobile()) closeDrawer();
+    if (!state.busy && $("#result").classList.contains("hidden")) setVB(homeBox());
+  });
+
   refreshFilters();
   renderHistory();
+  setVB(homeBox());
 
   // 動作確認用：#auto で自動1投（#auto-pref / #auto-station でモード指定）
   // #radius=緯度,経度,km を付けると半径モードで開始
