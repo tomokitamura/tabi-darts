@@ -98,7 +98,11 @@
           <circle id="radCenter" class="rad-center"/>
           <circle id="radHandle" class="rad-handle"/>
         </g>
-        <rect id="boxRect" class="box-rect" style="display:none"/>
+        <g id="boxCircle" style="display:none">
+          <circle id="boxArea" class="box-area"/>
+          <circle id="boxCenter" class="box-center"/>
+          <circle id="boxHandle" class="rad-handle"/>
+        </g>
         <path id="dotsOff" class="dots off"/>
         <path id="dotsOn" class="dots"/>
         <g id="hilite"></g>
@@ -123,11 +127,14 @@
     <canvas id="confetti"></canvas>
     <img id="flyDart" alt="" src="">
 
-    <!-- 指（マウス）で弾いて投げるダーツ -->
-    <div id="launcher" title="上へ弾いて投げる">
+    <!-- 「ダーツを投げる」で出てくるダーツ。画面をスワイプして投げる -->
+    <div id="swipePad"></div>
+    <div id="launcher" class="off">
       <img id="launchDart" src="assets/flick/f00.png" alt="" draggable="false">
-      <span class="launch-hint">↑ 弾いて投げる</span>
+      <span class="launch-hint">スワイプして投げる</span>
     </div>
+    <button id="cancelThrow" class="cancel-throw">やめる</button>
+    <div id="flickShadow"></div>
     <img id="flickDart" alt="" src="assets/flick/f00.png">
     <img class="flick-ghost" alt="" src="assets/flick/f00.png">
     <img class="flick-ghost" alt="" src="assets/flick/f00.png">
@@ -186,7 +193,7 @@
         <p class="hint">円のふちの金色の丸をドラッグすると、半径を変えられます</p>
       </div>
       <div id="boxBox" style="display:none">
-        <p class="hint" id="boxStatus">地図の上をドラッグして四角く囲むと、その中だけに当たります。</p>
+        <p class="hint" id="boxStatus">地図の上で、中心にしたい場所から外へ引くと丸く囲めます。その中だけに当たります。</p>
         <p class="hint">囲む操作中の移動・拡大は、スマホは2本指、PC はホイールで。</p>
         <button id="boxClear" class="mini wide">囲みを消す</button>
       </div>

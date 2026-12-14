@@ -80,7 +80,7 @@
   const state = {
     mode: "city",      // city | pref | station
     range: "region",   // region | radius | box
-    box: null,         // 囲んだ範囲 [x0, y0, x1, y1]（地図の座標）
+    box: null,         // 丸で囲んだ範囲 { lat, lng, km }
     center: null,      // {lat, lng}
     area: { pref: null, munis: new Set() }, // エリア指定：都道府県と、その中の市区町村（空なら全域）
     radiusKm: 50,
@@ -162,7 +162,7 @@
     if (state.range === "box") {
       const b = state.box;
       if (!b) return [];
-      return items.filter((i) => i.x >= b[0] && i.x <= b[2] && i.y >= b[1] && i.y <= b[3]);
+      return items.filter((i) => distKm(b, i) <= b.km);
     }
     const { pref, munis } = state.area;
     if (pref) {
@@ -191,6 +191,14 @@
     for (const i of items) s += `M${i.x} ${i.y}h0`;
     return s;
   }
+  // 候補の点：画面上でほぼ一定の大きさ（拡大時だけ少し大きく、最大2倍）。
+  // Safari は点（長さ0の線）に non-scaling-stroke が効かないため、線幅を地図座標で直接指定する
+  function sizeDots(s = unitsPerPx()) {
+    const zoom = Math.max(1, BASE_VB[2] / map.viewBox.baseVal.width);
+    const w = (state.mode === "station" ? 1.6 : 2.2) * Math.min(2, Math.pow(zoom, 0.22)) * s;
+    $("#dotsOn").style.strokeWidth = w;
+    $("#dotsOff").style.strokeWidth = w;
+  }
   function refreshFilters() {
     const all = state.mode === "station" ? stations : baseCities();
     const pool = currentPool();
@@ -198,6 +206,7 @@
     $("#dotsOn").setAttribute("d", dotsPath(pool));
     $("#dotsOff").setAttribute("d", dotsPath(all.filter((i) => !on.has(i))));
     ["#dotsOn", "#dotsOff"].forEach((id) => $(id).classList.toggle("station", state.mode === "station"));
+    sizeDots();
     const prefsOn = new Set(pool.map((i) => i.p));
     for (const name in prefEls) prefEls[name].classList.toggle("dim", !prefsOn.has(name));
     const n = poolSize(pool);
@@ -222,15 +231,24 @@
     $("#radHandle").setAttribute("cy", y);
     updateScaled();
   }
-  // 囲んだ範囲の表示
+  // 丸で囲んだ範囲の表示
+  function boxGeom(b = state.box) {
+    const [x, y] = proj(b.lng, b.lat);
+    return { x, y, r: kmToUnits(b.km, b.lat) };
+  }
   function drawBox(b = state.box) {
-    const r = $("#boxRect");
-    if (state.range !== "box" || !b) { r.style.display = "none"; return; }
-    r.style.display = "";
-    r.setAttribute("x", b[0]);
-    r.setAttribute("y", b[1]);
-    r.setAttribute("width", b[2] - b[0]);
-    r.setAttribute("height", b[3] - b[1]);
+    const g = $("#boxCircle");
+    if (state.range !== "box" || !b) { g.style.display = "none"; return; }
+    g.style.display = "";
+    const { x, y, r } = boxGeom(b);
+    for (const id of ["#boxArea", "#boxCenter"]) {
+      $(id).setAttribute("cx", x);
+      $(id).setAttribute("cy", y);
+    }
+    $("#boxArea").setAttribute("r", r);
+    $("#boxHandle").setAttribute("cx", x + r);
+    $("#boxHandle").setAttribute("cy", y);
+    updateScaled();
   }
   // 中心(cx,cy)・幅高さ(w,h)をステージの縦横比に合わせた viewBox にする
   function fitBox(cx, cy, w, h, minW = 20) {
@@ -248,8 +266,8 @@
       return fitBox(x, y, r * 2, r * 2, 8);
     }
     if (state.range === "box" && state.box) {
-      const b = state.box;
-      return fitBox((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) * 1.3, (b[3] - b[1]) * 1.3, 8);
+      const { x, y, r } = boxGeom();
+      return fitBox(x, y, r * 2.5, r * 2.5, 8);
     }
     return regionBox();
   }
@@ -664,8 +682,7 @@
     // k > 1 で拡大。(sx, sy) は画面上の基準点（半径モードでは画面の真ん中）
     const r = map.getBoundingClientRect();
     if (state.range === "radius") { sx = r.left + r.width / 2; sy = r.top + r.height / 2; }
-    const upp = unitsPerPx();
-    const px = vb[0] + (sx - r.left) * upp, py = vb[1] + (sy - r.top) * upp;
+    const { x: px, y: py } = svgPt(sx, sy);
     const w = vb[2] / k, h = vb[3] / k;
     setVB(clampVB([px - (px - vb[0]) / k, py - (py - vb[1]) / k, w, h]));
     updateScaled();
@@ -676,15 +693,23 @@
   }
   // 画面上の点 → 地図の座標
   function svgPt(cx, cy) {
-    const r = map.getBoundingClientRect(), upp = unitsPerPx();
-    return { x: vb[0] + (cx - r.left) * upp, y: vb[1] + (cy - r.top) * upp };
+    const m = map.getScreenCTM().inverse();
+    return { x: m.a * cx + m.c * cy + m.e, y: m.b * cx + m.d * cy + m.f };
   }
   // 半径の円のふちの近くか（ふちをつかんで半径を変える）
+  function activeCircle() {
+    if (state.range === "radius" && state.center) {
+      const [x, y] = proj(state.center.lng, state.center.lat);
+      return { x, y, r: kmToUnits(state.radiusKm, state.center.lat) };
+    }
+    if (state.range === "box" && state.box) return boxGeom();
+    return null;
+  }
   function nearEdge(cx, cy, touch) {
-    if (state.range !== "radius" || !state.center) return false;
-    const [x, y] = proj(state.center.lng, state.center.lat);
+    const c = activeCircle();
+    if (!c) return false;
+    const { x, y, r: rUnits } = c;
     const p = svgPt(cx, cy), upp = unitsPerPx();
-    const rUnits = kmToUnits(state.radiusKm, state.center.lat);
     const d = Math.hypot(p.x - x, p.y - y);
     const onKnob = Math.hypot(p.x - (x + rUnits), p.y - y) < (touch ? 26 : 14) * upp;
     return onKnob || Math.abs(d - rUnits) < (touch ? 14 : 8) * upp;
@@ -706,12 +731,15 @@
     if (pointers.size === 1) {
       const touch = e.pointerType !== "mouse";
       if (nearEdge(e.clientX, e.clientY, touch)) {
-        gesture = { type: "resize", moved: true, id: e.pointerId };
+        gesture = { type: state.range === "box" ? "boxResize" : "resize", moved: true, id: e.pointerId };
         stopTweens();
         map.setPointerCapture(e.pointerId);
         e.preventDefault();
       } else if (state.range === "box") {
-        gesture = { type: "box", sx: e.clientX, sy: e.clientY, p0: svgPt(e.clientX, e.clientY), moved: false, id: e.pointerId };
+        // 丸の中をつかむと丸ごと移動、外から引くと新しい丸を描く
+        const p0 = svgPt(e.clientX, e.clientY), c = activeCircle();
+        const inside = c && Math.hypot(p0.x - c.x, p0.y - c.y) < c.r;
+        gesture = { type: inside ? "boxMove" : "box", sx: e.clientX, sy: e.clientY, p0, c0: c, moved: false, id: e.pointerId };
       } else {
         gesture = { type: "pan", sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, id: e.pointerId };
       }
@@ -731,7 +759,14 @@
       setRadiusKm(Math.hypot(p.x - x, p.y - y) / kmToUnits(1, state.center.lat), false);
       return;
     }
-    if (gesture.type === "box") {
+    if (gesture.type === "boxResize") {
+      const c = boxGeom(), p = svgPt(e.clientX, e.clientY);
+      state.box = { ...state.box, km: boxKm(Math.hypot(p.x - c.x, p.y - c.y) / kmToUnits(1, state.box.lat)) };
+      drawBox();
+      boxStatus();
+      return;
+    }
+    if (gesture.type === "box" || gesture.type === "boxMove") {
       if (!gesture.moved) {
         if (Math.hypot(e.clientX - gesture.sx, e.clientY - gesture.sy) < 6) return;
         gesture.moved = true;
@@ -739,8 +774,18 @@
         try { map.setPointerCapture(e.pointerId); } catch (_) { /* 無視 */ }
       }
       const p = svgPt(e.clientX, e.clientY), a = gesture.p0;
-      gesture.rect = [Math.min(a.x, p.x), Math.min(a.y, p.y), Math.max(a.x, p.x), Math.max(a.y, p.y)];
-      drawBox(gesture.rect);
+      if (gesture.type === "boxMove") {
+        const c = unproj(gesture.c0.x + p.x - a.x, gesture.c0.y + p.y - a.y);
+        state.box = { lat: c.lat, lng: c.lng, km: state.box.km };
+        drawBox();
+        boxStatus();
+      } else {
+        // 押した場所が中心、指（カーソル）までの距離が半径
+        const c = unproj(a.x, a.y);
+        gesture.circ = { lat: c.lat, lng: c.lng, km: boxKm(Math.hypot(p.x - a.x, p.y - a.y) / kmToUnits(1, c.lat)) };
+        gesture.px = Math.hypot(e.clientX - gesture.sx, e.clientY - gesture.sy);
+        drawBox(gesture.circ);
+      }
       return;
     }
     if (gesture.type === "pan") {
@@ -786,7 +831,8 @@
         setTimeout(() => (justDragged = false), 0);
         map.classList.remove("dragging");
         if (gesture.type === "resize") setRadiusKm(state.radiusKm, true);
-        else if (gesture.type === "box") commitBox(gesture.rect);
+        else if (gesture.type === "box") commitBox(gesture.circ, gesture.px);
+        else if (gesture.type === "boxMove" || gesture.type === "boxResize") commitBox(state.box, Infinity);
         else followCenter(true);
         checkZoomOutPop();
       }
@@ -802,24 +848,29 @@
   map.addEventListener("pointermove", (e) => {
     if (e.pointerType === "mouse" && !gesture) map.classList.toggle("edge", canGesture() && nearEdge(e.clientX, e.clientY, false));
   });
-  function commitBox(rect) {
-    if (!rect) return;
-    const upp = unitsPerPx();
-    if ((rect[2] - rect[0]) / upp < 12 || (rect[3] - rect[1]) / upp < 12) { drawBox(); return; }
-    state.box = rect;
+  function boxKm(km) {
+    km = Math.min(800, Math.max(0.5, km));
+    return km < 10 ? Math.round(km * 10) / 10 : km < 100 ? Math.round(km) : Math.round(km / 5) * 5;
+  }
+  function boxStatus() {
+    const b = state.box;
+    $("#boxStatus").textContent = b
+      ? `囲んだ範囲：${nearPlace(b)}を中心に 半径 約${b.km}km。ふちを引くと大きさ、中をつかむと位置を変えられます。外から引くと描き直します。`
+      : "地図の上で、中心にしたい場所から外へ引くと丸く囲めます。その中だけに当たります。";
+  }
+  function commitBox(circ, px) {
+    if (!circ || px < 12) { drawBox(); return; }
+    state.box = circ;
     clearHit();
     drawBox();
     refreshFilters();
-    const a = unproj(rect[0], rect[3]), b = unproj(rect[2], rect[1]);
-    const w = distKm({ lat: a.lat, lng: a.lng }, { lat: a.lat, lng: b.lng });
-    const h = distKm({ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: a.lng });
-    $("#boxStatus").textContent = `囲んだ範囲：${nearPlace(unproj((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2))}を中心に 約${Math.round(w)}×${Math.round(h)}km。もう一度なぞると囲み直せます。`;
+    boxStatus();
   }
   $("#boxClear").onclick = () => {
     state.box = null;
     drawBox();
     refreshFilters();
-    $("#boxStatus").textContent = "地図の上をドラッグして四角く囲むと、その中だけに当たります。";
+    boxStatus();
   };
   map.addEventListener("pointercancel", endPointer);
   // ホイール（トラックパッドの2本指操作を含む）で拡大縮小
@@ -893,7 +944,7 @@
     const r = stage.getBoundingClientRect();
     return { x: p.x - r.left, y: p.y - r.top, gx: p.x, gy: p.y };
   }
-  const unitsPerPx = () => 1 / map.getScreenCTM().a;
+  function unitsPerPx() { return 1 / map.getScreenCTM().a; }
 
   function tween(dur, fn, e = ease.inOut) {
     return new Promise((res) => {
@@ -1005,8 +1056,11 @@
     const s = unitsPerPx();
     $("#landSide").setAttribute("transform", `translate(0,${3.5 * s})`);
     if (stuckDart) stuckDart.setAttribute("transform", `translate(${stuckPos.x},${stuckPos.y}) rotate(${stuckPos.a}) scale(${s})`);
+    sizeDots(s);
     $("#radCenter").setAttribute("r", 5 * s);
     $("#radHandle").setAttribute("r", (isMobile() ? 10 : 7) * s);
+    $("#boxHandle").setAttribute("r", (isMobile() ? 10 : 7) * s);
+    $("#boxCenter").setAttribute("r", 3.5 * s);
     gPins.querySelectorAll(".pin").forEach((c) => c.setAttribute("r", 4 * s));
     gPins.querySelectorAll(".pin-hit").forEach((c) => c.setAttribute("r", (isMobile() ? 14 : 9) * s));
     gHi.querySelectorAll(".st-core").forEach((c) => c.setAttribute("r", 6 * s));
@@ -1168,7 +1222,7 @@
   // 置いてあるダーツはゆっくり回して、立体感を見せる
   let idleFrame = 0;
   setInterval(() => {
-    if (!launcher.classList.contains("grab")) launchDart.src = flickSrc(++idleFrame);
+    if (ready && !launcher.classList.contains("grab")) launchDart.src = flickSrc(++idleFrame);
   }, 140);
   // 先端が (x, y) に来るように置く（ステージ内の座標）
   function placeFlick(img, x, y, scale, frame, opacity) {
@@ -1177,97 +1231,137 @@
     img.style.opacity = opacity;
     img.style.transform = `translate(${x - w * FLICK.tipX * scale}px, ${y - h * FLICK.tipY * scale}px) scale(${scale})`;
   }
+  // スワイプした向きへ飛び出し、そこから放物線を描いて当たる地点に落ちる。
+  // 地面には影が「まっすぐ」進むので、ダーツとの離れ具合で高さが分かる
+  const flickShadow = $("#flickShadow");
   async function flickFlight(rel, tgt) {
     const w = flickDart.offsetWidth;
     const endW = DART_W * 0.42;            // 刺さったときの大きさ
     const endS = endW / w;
-    const speed = Math.min(4000, Math.hypot(rel.vx, rel.vy));
-    const dur = Math.max(360, 760 - speed * 0.1);
-    const p0 = { x: rel.x, y: rel.y }, p2 = { x: tgt.x, y: tgt.y };
-    const dist = Math.hypot(p2.x - p0.x, p2.y - p0.y);
-    // 弾いた向きに少しふくらみ、上へ持ち上がってから落ちる弧
-    const p1 = {
-      x: (p0.x + p2.x) / 2 + Math.max(-1, Math.min(1, rel.vx / 1500)) * dist * 0.25,
-      y: Math.min(p0.y, p2.y) - Math.min(dist * 0.2, 110),
-    };
+    const speed = Math.min(5000, Math.max(400, Math.hypot(rel.vx, rel.vy)));
+    const p0 = { x: rel.x, y: rel.y }, p3 = { x: tgt.x, y: tgt.y };
+    const dist = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+    const dir = { x: rel.vx / speed, y: rel.vy / speed };
+    // 飛び出し：スワイプの向きへ（強く弾くほど遠くまでその向きに進む）
+    const L1 = Math.min(Math.max(speed * 0.09, 90), Math.max(140, dist * 0.75));
+    const p1 = { x: p0.x + dir.x * L1, y: p0.y + dir.y * L1 };
+    // 落ちてくる側：当たる地点の真上から落ちる（放物線の頂点の高さ）
+    const apex = Math.min(Math.max(dist * 0.4, 90), 240);
+    const p2 = { x: p3.x + (p1.x - p3.x) * 0.15, y: p3.y - apex };
+    const len = dist + L1 + apex;
+    const dur = Math.min(1000, Math.max(520, (len / speed) * 1000 * 1.6));
     sfx.whoosh();
     const trail = [];
     let lastFr = 0;
-    const spin = 18 + speed / 120;         // 回転の速さ（コマ/秒ではなく「回る量」）
+    const spin = 16 + speed / 140;
+    const sw = 70;
+    flickShadow.style.opacity = 0;
     await tween(dur, (e) => {
       const u = 1 - e;
-      const x = u * u * p0.x + 2 * u * e * p1.x + e * e * p2.x;
-      const y = u * u * p0.y + 2 * u * e * p1.y + e * e * p2.y;
+      const x = u * u * u * p0.x + 3 * u * u * e * p1.x + 3 * u * e * e * p2.x + e * e * e * p3.x;
+      const y = u * u * u * p0.y + 3 * u * u * e * p1.y + 3 * u * e * e * p2.y + e * e * e * p3.y;
       const sc = 1 / (1 + e * (1 / endS - 1)); // 遠ざかるほど小さく（遠近法）
       const fr = Math.floor(e * spin);
       lastFr = fr;
       placeFlick(flickDart, x, y, sc, fr, 1);
+      // 影：始点から終点へまっすぐ。ダーツが高いほど薄く小さい
+      const gx = p0.x + (p3.x - p0.x) * e, gy = p0.y + (p3.y - p0.y) * e;
+      const h = Math.max(0, gy - y);
+      const k = 1 / (1 + h / 120);
+      flickShadow.style.opacity = (0.55 * k * Math.min(1, e * 4)).toFixed(3);
+      flickShadow.style.transform = `translate(${gx - sw / 2}px, ${gy - sw * 0.2}px) scale(${(0.5 + 0.7 * sc) * (0.6 + 0.4 * k)})`;
       trail.unshift({ x, y, sc, fr });
       ghosts.forEach((g, i) => {
         const t = trail[(i + 1) * 2];
         if (t) placeFlick(g, t.x, t.y, t.sc, t.fr, 0.32 - i * 0.09);
       });
-    }, (t) => t * (2 - t * 0.85));
+    }, (t) => t * (1.6 - t * 0.6));
     flickDart.style.opacity = 0;
+    flickShadow.style.opacity = 0;
     ghosts.forEach((g) => (g.style.opacity = 0));
     return { w: endW, frame: lastFr };
   }
 
-  // ランチャーの操作：つかんで（照準が回り出す）→ 上へ弾いて離すと投げる
-  let lgrab = null;
-  launcher.addEventListener("pointerdown", (e) => {
-    if (state.busy || !$("#result").classList.contains("hidden") || !poolSize(currentPool())) return;
-    e.preventDefault();
-    launcher.setPointerCapture(e.pointerId);
-    launcher.classList.add("grab");
+  // 「ダーツを投げる」→ ダーツが出てきて照準が回り出す → 画面をスワイプすると、その向きに投げる
+  const swipePad = $("#swipePad");
+  let ready = null;
+  function enterReady() {
+    if (ready || state.busy || !$("#result").classList.contains("hidden") || !poolSize(currentPool())) return;
     audio();
+    closeDrawer();
+    hidePinTip();
     let resolve;
     const released = new Promise((r) => (resolve = r));
-    const g = (lgrab = { id: e.pointerId, sx: e.clientX, sy: e.clientY, samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }], resolve, alive: true });
-    closeDrawer();
-    throwDart({ released }).then((ok) => {
-      g.alive = false;
-      launcher.classList.remove("off");
-      if (!ok) launcher.classList.remove("grab");
-    });
-  });
-  launcher.addEventListener("pointermove", (e) => {
-    if (!lgrab || e.pointerId !== lgrab.id) return;
-    const now = performance.now();
-    lgrab.samples.push({ x: e.clientX, y: e.clientY, t: now });
-    while (lgrab.samples.length > 2 && now - lgrab.samples[0].t > 90) lgrab.samples.shift();
-    const dx = e.clientX - lgrab.sx, dy = e.clientY - lgrab.sy;
-    // 引くと少し大きく、横に振ると傾く
-    const pull = Math.max(0, dy) / 160;
-    launchDart.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx * 0.12}deg) scale(${1 + pull * 0.15})`;
-  });
-  function launchEnd(e) {
-    if (!lgrab || e.pointerId !== lgrab.id) return;
-    const g = lgrab;
-    lgrab = null;
-    const now = performance.now();
-    const a = g.samples[0], b = { x: e.clientX, y: e.clientY, t: now };
-    const dt = Math.max(16, b.t - a.t) / 1000;
-    const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
-    const flicked = g.alive && e.type === "pointerup" && (vy < -450 || (b.y - g.sy < -70 && vy < -150));
-    if (flicked) {
-      // 離した位置から飛ばす（ランチャーのダーツは隠して、飛ぶ方に引き継ぐ）
-      const r = launchDart.getBoundingClientRect(), sr = stage.getBoundingClientRect();
-      const x = r.left - sr.left + r.width * FLICK.tipX, y = r.top - sr.top + r.height * FLICK.tipY;
+    ready = { resolve, alive: true, drag: null };
+    const r = ready;
+    document.body.classList.add("ready");
+    launcher.classList.remove("off");
+    restartAnim(launcher, "pop");
+    sfx.tick(3);
+    throwDart({ released }).then(() => {
+      r.alive = false;
+      if (ready === r) ready = null;
+      document.body.classList.remove("ready");
       launcher.classList.add("off");
       launcher.classList.remove("grab");
       launchDart.style.transform = "";
-      if (navigator.vibrate) navigator.vibrate(15);
-      g.resolve({ x, y, vx, vy });
+    });
+  }
+  function cancelReady() {
+    if (ready) ready.resolve(null);
+  }
+  // 飛ばす：ダーツの先端の今の位置から
+  function releaseDart(vx, vy) {
+    const g = ready;
+    if (!g || !g.alive) return;
+    const r = launchDart.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    const x = r.left - sr.left + r.width * FLICK.tipX, y = r.top - sr.top + r.height * FLICK.tipY;
+    launcher.classList.add("off");
+    launcher.classList.remove("grab");
+    launchDart.style.transform = "";
+    document.body.classList.remove("ready");
+    if (navigator.vibrate) navigator.vibrate(15);
+    g.resolve({ x, y, vx, vy });
+  }
+  swipePad.addEventListener("pointerdown", (e) => {
+    if (!ready || ready.drag) return;
+    e.preventDefault();
+    swipePad.setPointerCapture(e.pointerId);
+    launcher.classList.add("grab");
+    ready.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
+  });
+  swipePad.addEventListener("pointermove", (e) => {
+    const d = ready?.drag;
+    if (!d || e.pointerId !== d.id) return;
+    const now = performance.now();
+    d.samples.push({ x: e.clientX, y: e.clientY, t: now });
+    while (d.samples.length > 2 && now - d.samples[0].t > 90) d.samples.shift();
+    // ダーツは指の動きに合わせて動き、向きにあわせて少し傾く
+    const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
+    launchDart.style.transform = `translate(${dx * 0.8}px, ${dy * 0.8}px) rotate(${Math.max(-35, Math.min(35, dx * 0.15))}deg) scale(${1 + Math.max(0, dy) / 900})`;
+  });
+  function swipeEnd(e) {
+    const d = ready?.drag;
+    if (!d || e.pointerId !== d.id) return;
+    ready.drag = null;
+    const a = d.samples[0], now = performance.now();
+    const dt = Math.max(16, now - a.t) / 1000;
+    const vx = (e.clientX - a.x) / dt, vy = (e.clientY - a.y) / dt;
+    const moved = Math.hypot(e.clientX - d.sx, e.clientY - d.sy);
+    // 上向き成分のあるスワイプなら投げる（真下へのスワイプは投げない）
+    const ok = e.type === "pointerup" && moved > 30 && Math.hypot(vx, vy) > 250 && !(vy > 0 && Math.abs(vy) > Math.abs(vx));
+    if (ok) {
+      releaseDart(vx, vy);
     } else {
       launcher.classList.remove("grab");
       launchDart.animate([{ transform: launchDart.style.transform || "none" }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.3,1.6,.5,1)" });
       launchDart.style.transform = "";
-      g.resolve(null);
+      if (moved > 30) toast("上の方へスワイプして投げてください");
     }
   }
-  launcher.addEventListener("pointerup", launchEnd);
-  launcher.addEventListener("pointercancel", launchEnd);
+  swipePad.addEventListener("pointerup", swipeEnd);
+  swipePad.addEventListener("pointercancel", swipeEnd);
+  $("#cancelThrow").onclick = cancelReady;
 
   // flick を渡すと「弾いて投げる」：指を離す（flick.released が決まる）まで照準が回り続ける
   async function throwDart(flick = null) {
@@ -1599,8 +1693,8 @@
   };
 
   // ---------------- 操作 ----------------
-  $("#throwBtn").onclick = throwDart;
-  $("#againBtn").onclick = throwDart;
+  $("#throwBtn").onclick = () => enterReady();
+  $("#againBtn").onclick = () => { hideResult(); enterReady(); };
   $("#creditBtn").onclick = () => $("#credits").classList.remove("hidden");
   $("#creditClose").onclick = () => $("#credits").classList.add("hidden");
   $("#credits").onclick = (e) => { if (e.target.id === "credits") $("#credits").classList.add("hidden"); };
@@ -1609,11 +1703,14 @@
     if (!state.busy) zoomTo(homeBox(), 900);
   };
   addEventListener("keydown", (e) => {
-    if ((e.code === "Space" || e.code === "Enter") && !["BUTTON", "INPUT", "A"].includes(e.target.tagName)) {
+    if ((e.code === "Space" || e.code === "Enter") && !["BUTTON", "INPUT", "A", "SELECT"].includes(e.target.tagName)) {
       e.preventDefault();
-      throwDart();
+      // 1回目でダーツを出し、構えているときにもう一度押すと真上へ投げる
+      if (ready) releaseDart((Math.random() - 0.5) * 300, -1600);
+      else if ($("#result").classList.contains("hidden")) enterReady();
+      else { hideResult(); enterReady(); }
     }
-    if (e.code === "Escape") $("#closeBtn").click();
+    if (e.code === "Escape") { if (ready) cancelReady(); else $("#closeBtn").click(); }
   });
   addEventListener("resize", updateScaled);
 

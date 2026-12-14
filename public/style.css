@@ -86,31 +86,49 @@ main {
 }
 .rad-handle { fill: var(--gold); stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: ew-resize; filter: drop-shadow(0 0 4px rgba(255,200,90,.8)); }
 #map.edge, #map.edge * { cursor: ew-resize !important; }
-.box-rect { fill: rgba(255, 211, 107, .08); stroke: var(--gold); stroke-width: 1.6; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; pointer-events: none; }
+.box-area { fill: rgba(255, 211, 107, .08); stroke: var(--gold); stroke-width: 1.6; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; pointer-events: none; }
 #map.box-mode { cursor: crosshair; }
+.box-center { fill: var(--gold); stroke: #fff; stroke-width: 1.2; vector-effect: non-scaling-stroke; pointer-events: none; }
 
 /* ---------- 弾いて投げるダーツ ---------- */
+#swipePad { position: absolute; inset: 0; z-index: 8; display: none; touch-action: none; cursor: grab; }
+body.ready #swipePad { display: block; }
+body.ready #swipePad:active { cursor: grabbing; }
 #launcher {
-  position: absolute; right: 10px; bottom: 4px; z-index: 9; width: 165px; height: 220px;
-  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
-  transition: opacity .3s, transform .3s;
+  position: absolute; left: 50%; bottom: 10px; z-index: 9; width: 165px; height: 220px; margin-left: -92px;
+  pointer-events: none; user-select: none; -webkit-user-select: none; transition: opacity .25s;
 }
-#launcher.off { opacity: 0; transform: translateY(30px) scale(.8); pointer-events: none; }
-#launcher.grab { cursor: grabbing; }
+#launcher.off { opacity: 0; }
+#launcher.pop { animation: dartPop .45s cubic-bezier(.2,1.5,.4,1); }
+@keyframes dartPop { from { transform: translateY(120px) scale(.6); opacity: 0; } }
 #launchDart {
   position: absolute; left: 0; top: 0; width: 165px; height: 220px; pointer-events: none;
   filter: drop-shadow(0 14px 14px rgba(0,0,0,.55));
   transform-origin: 59% 32%;
 }
-#launcher:not(.grab):not(.off) #launchDart { animation: dartIdle 2.6s ease-in-out infinite; }
-@keyframes dartIdle { 50% { transform: translateY(-6px) rotate(2deg); } }
+body.ready #launcher:not(.grab) #launchDart { animation: dartIdle 2.2s ease-in-out infinite; }
+@keyframes dartIdle { 50% { transform: translateY(-8px) rotate(2deg); } }
 .launch-hint {
-  position: absolute; left: 58%; bottom: 14px; transform: translateX(-50%); white-space: nowrap;
-  font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--gold);
-  text-shadow: 0 1px 6px rgba(0,0,0,.9); pointer-events: none; animation: hintBob 1.6s ease-in-out infinite;
+  position: absolute; left: 58%; top: -6px; transform: translateX(-50%); white-space: nowrap;
+  font-size: 13px; font-weight: 800; letter-spacing: .14em; color: var(--gold);
+  text-shadow: 0 1px 8px rgba(0,0,0,.95); pointer-events: none; animation: hintBob 1.4s ease-in-out infinite;
 }
+.launch-hint::before { content: "↑ "; }
 #launcher.grab .launch-hint { opacity: 0; }
-@keyframes hintBob { 50% { transform: translate(-50%, -4px); } }
+@keyframes hintBob { 50% { transform: translate(-50%, -6px); } }
+#controls { transition: opacity .25s, transform .25s; }
+body.ready #controls { opacity: 0; transform: translate(-50%, 30px); pointer-events: none; }
+.cancel-throw {
+  position: absolute; right: 16px; bottom: 18px; z-index: 10; display: none;
+  border: 1px solid var(--line); background: rgba(5,10,25,.8); color: var(--muted);
+  border-radius: 999px; padding: 8px 16px; font-size: 13px; font-weight: 700; font-family: inherit; cursor: pointer;
+}
+body.ready .cancel-throw { display: block; }
+#flickShadow {
+  position: absolute; left: 0; top: 0; width: 70px; height: 28px; z-index: 6; pointer-events: none; opacity: 0;
+  border-radius: 50%; background: radial-gradient(closest-side, rgba(0,0,0,.75), rgba(0,0,0,0));
+  transform-origin: 50% 50%;
+}
 #flickDart, .flick-ghost {
   position: absolute; left: 0; top: 0; width: 165px; height: 220px; z-index: 7; pointer-events: none;
   opacity: 0; transform-origin: 0 0; will-change: transform;
@@ -154,9 +172,9 @@ main {
 #map.zooming #grid text { visibility: hidden; }
 /* ズーム後：県は落ち着いた色にして、当たった範囲のピンクを主役にする */
 .pref.hit-soft { fill: #1f5468; stroke: rgba(255, 211, 107, .9); stroke-width: 1.4; transition: fill .8s; }
-.dots { fill: none; stroke: #9fe3ff; stroke-linecap: round; stroke-width: 2.2; vector-effect: non-scaling-stroke; opacity: .6; pointer-events: none; }
+.dots { fill: none; stroke: #9fe3ff; stroke-linecap: round; opacity: .6; pointer-events: none; }
 .dots.off { opacity: .08; }
-.dots.station { stroke: #ffc98a; stroke-width: 1.6; }
+.dots.station { stroke: #ffc98a; }
 
 /* 半径指定 */
 .rad-area { fill: rgba(255, 211, 107, .06); stroke: var(--gold); stroke-width: 1.5; stroke-dasharray: 6 5; vector-effect: non-scaling-stroke; pointer-events: none; }
@@ -442,8 +460,8 @@ main {
   main { display: block; height: calc(100dvh - 66px - env(safe-area-inset-top)); padding: 2px 8px calc(8px + env(safe-area-inset-bottom)); }
   #stage { height: 100%; border-radius: 16px; }
   #controls { bottom: 18px; }
-  #launcher { right: -6px; bottom: 60px; width: 132px; height: 176px; }
-  #launchDart, #flickDart, .flick-ghost { width: 132px; height: 176px; }
+  #launcher { bottom: 20px; width: 150px; height: 200px; margin-left: -84px; }
+  #launchDart, #flickDart, .flick-ghost { width: 150px; height: 200px; }
   .throw { padding: 13px 34px 10px; }
   .throw-main { font-size: 20px; letter-spacing: .12em; white-space: nowrap; }
   #hoverLabel { display: none; }
