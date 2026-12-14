@@ -51,6 +51,29 @@
     "九州・沖縄": ["福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県"],
   };
   const activeRegions = new Set(Object.keys(REGIONS));
+  const regionOfPref = {};
+  for (const r in REGIONS) REGIONS[r].forEach((p) => (regionOfPref[p] = r));
+
+  // 政令市の区 → 市（市区町村で絞るときは「横浜市」のように市単位で選ぶ）
+  const parentOf = {};
+  {
+    const parents = D.cities.filter((c) => c.t === "parent").map((c) => c.id).sort();
+    for (const c of D.cities) {
+      if (c.t !== "ward") continue;
+      parentOf[c.id] = parents.filter((p) => p < c.id && p.slice(0, 2) === c.id.slice(0, 2)).pop();
+    }
+  }
+  // 地点（市区町村・駅）が属する「選択単位」の市区町村コード
+  const unitOf = (i) => {
+    const id = i.kind === "station" ? i.cid : i.id;
+    return parentOf[id] || id;
+  };
+  // 都道府県ごとの選択単位（区は除き、政令市は市として1つ）
+  const unitsByPref = {};
+  for (const c of D.cities) {
+    if (c.t === "ward") continue;
+    (unitsByPref[c.p] ||= []).push(c);
+  }
   const RADII = [5, 10, 20, 30, 50, 80, 100, 150, 200, 300, 500];
 
   // ---------------- 設定 ----------------
@@ -58,6 +81,7 @@
     mode: "city",      // city | pref | station
     range: "region",   // region | radius
     center: null,      // {lat, lng}
+    area: { pref: null, munis: new Set() }, // エリア指定：都道府県と、その中の市区町村（空なら全域）
     radiusKm: 50,
     wards: true,
     sound: true,
@@ -106,6 +130,9 @@
     path.addEventListener("mouseleave", () => (hover.style.opacity = 0));
   }
 
+  // 陸地の厚み（少し下にずらした暗い影で、立体のタイルのように見せる）
+  $("#landSide").setAttribute("d", D.prefs.map((p) => p.d).join(""));
+
   // ---------------- 距離 ----------------
   function distKm(a, b) {
     const r = Math.PI / 180;
@@ -130,6 +157,11 @@
     if (state.range === "radius") {
       if (!state.center) return [];
       return items.filter((i) => distKm(state.center, i) <= state.radiusKm);
+    }
+    const { pref, munis } = state.area;
+    if (pref) {
+      const useMunis = munis.size > 0 && state.mode !== "pref";
+      return items.filter((i) => i.p === pref && (!useMunis || munis.has(unitOf(i))));
     }
     const ok = prefsInRegions();
     return items.filter((i) => ok.has(i.p));
@@ -203,6 +235,22 @@
   // 離島で枠が広がりすぎないよう、各都道府県の一番大きな島（本土側）を基準にする
   const prefMainBox = {};
   function regionBox() {
+    const { pref, munis } = state.area;
+    if (pref) {
+      const md = muniReady[pref];
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      if (munis.size && state.mode !== "pref" && md) {
+        for (const id of munis) {
+          const d = md.paths[id];
+          if (!d) continue;
+          const b = mainBBox(d);
+          x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
+          x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+        }
+      }
+      if (x0 === Infinity) ({ x0, y0, x1, y1 } = (prefMainBox[pref] ||= mainBBox(prefByName[pref].d)));
+      return fitBox((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * 1.25, (y1 - y0) * 1.25, 10);
+    }
     const prefs = prefsInRegions();
     if (prefs.size === 0) return BASE_VB;
     // PCの横長画面で「全国」のときは、これまでどおり日本全体（小笠原まで）を映す
@@ -256,6 +304,84 @@
     refreshFilters();
     refocus();
   }
+
+  // 都道府県の指定（選ぶと地方チップの代わりに、その県の市区町村チップが出る）
+  const prefSel = $("#prefSel");
+  prefSel.innerHTML = '<option value="">都道府県を指定しない（地方で選ぶ）</option>' +
+    Object.entries(REGIONS).map(([r, ps]) =>
+      `<optgroup label="${r}">${ps.map((p) => `<option value="${p}">${p}</option>`).join("")}</optgroup>`).join("");
+  prefSel.onchange = () => setAreaPref(prefSel.value || null);
+  const muniChips = $("#muniChips");
+  function setAreaPref(pref) {
+    if (state.busy) { prefSel.value = state.area.pref || ""; return; }
+    state.area.pref = pref;
+    state.area.munis.clear();
+    prefSel.value = pref || "";
+    $("#muniQ").value = "";
+    chips.style.display = pref ? "none" : "";
+    buildMuniChips();
+    syncArea();
+    if (pref) loadMuni(pref).then(() => { if (state.area.pref === pref) { drawAreaSel(); refocus(); } });
+  }
+  function buildMuniChips() {
+    muniChips.innerHTML = "";
+    const pref = state.area.pref;
+    if (!pref) return;
+    const all = document.createElement("button");
+    all.className = "chip all";
+    all.textContent = "全域";
+    all.dataset.id = "";
+    muniChips.appendChild(all);
+    for (const c of unitsByPref[pref]) {
+      const b = document.createElement("button");
+      b.className = "chip";
+      b.textContent = c.n;
+      b.dataset.id = c.id;
+      b.dataset.k = c.k || "";
+      muniChips.appendChild(b);
+    }
+  }
+  muniChips.addEventListener("click", (e) => {
+    const b = e.target.closest(".chip");
+    if (!b || state.busy) return;
+    const m = state.area.munis;
+    if (!b.dataset.id) m.clear();
+    else m.has(b.dataset.id) ? m.delete(b.dataset.id) : m.add(b.dataset.id);
+    syncArea();
+  });
+  $("#muniQ").oninput = (e) => {
+    const q = e.target.value.trim();
+    muniChips.querySelectorAll(".chip").forEach((b) => {
+      b.style.display = !q || !b.dataset.id || b.textContent.includes(q) || b.dataset.k.includes(q) ? "" : "none";
+    });
+  };
+  function syncArea() {
+    const { pref, munis } = state.area;
+    $("#muniBox").style.display = pref ? "" : "none";
+    const prefMode = state.mode === "pref";
+    muniChips.classList.toggle("off", prefMode);
+    $("#muniQ").disabled = prefMode;
+    $("#muniHint").textContent = prefMode
+      ? "都道府県モードでは市区町村の指定は使われません"
+      : "タップした市区町村だけに当たります（何も選ばなければ県全域）";
+    muniChips.querySelectorAll(".chip").forEach((b) =>
+      b.classList.toggle("on", b.dataset.id ? munis.has(b.dataset.id) : munis.size === 0));
+    $("#muniCount").textContent = munis.size ? `${munis.size} 市区町村` : "全域";
+    drawAreaSel();
+    refreshFilters();
+    refocus();
+  }
+  // 選んだ市区町村の範囲を地図に点線で示す
+  function drawAreaSel() {
+    const g = $("#areaSel");
+    g.innerHTML = "";
+    const { pref, munis } = state.area;
+    const md = pref && muniReady[pref];
+    if (state.range !== "region" || !md || !munis.size || state.mode === "pref") return;
+    let d = "";
+    for (const id of munis) d += md.paths[id] || "";
+    el("path", { class: "area-sel", d }, g);
+  }
   function segment(sel, attr, fn) {
     const btns = document.querySelectorAll(sel + " button");
     btns.forEach((b) => {
@@ -270,12 +396,13 @@
     state.mode = m;
     $("#wardChk").disabled = m !== "city";
     clearHit();
-    refreshFilters();
+    if (state.area.pref) syncArea(); else refreshFilters();
   });
   function setRange(r) {
     state.range = r;
     $("#regionBox").style.display = r === "region" ? "" : "none";
     $("#radiusBox").style.display = r === "radius" ? "" : "none";
+    drawAreaSel();
     refreshFilters();
   }
   segment("#rangeSeg", "range", (r) => {
@@ -292,6 +419,71 @@
   };
   $("#radSlider").onchange = () => { if (!state.busy) zoomTo(homeBox(), 600); };
   $("#locBtn").onclick = () => locate();
+
+  // 駅名・市区町村名・都道府県名で半径の中心を指定する
+  const placeQ = $("#placeQ"), placeSug = $("#placeSug");
+  let sugItems = [], sugIdx = -1;
+  function searchPlaces(q) {
+    const res = [];
+    const push = (score, label, sub, o) => res.push({ score, label, sub, lat: o.lat, lng: o.lng });
+    const rank = (name, kana) => (name === q ? 0 : name.startsWith(q) || (kana && kana.startsWith(q)) ? 1 : name.includes(q) ? 2 : -1);
+    for (const p of D.prefs) {
+      const r = rank(p.name);
+      if (r < 0) continue;
+      // 都道府県は県庁所在地（最初の市）を中心にする
+      const cap = unitsByPref[p.name][0];
+      push(r, p.name, "都道府県（県庁所在地）", cap);
+    }
+    for (const c of D.cities) {
+      if (c.t === "parent") continue;
+      const r = rank(c.n, c.k);
+      if (r >= 0) push(r + 0.1, c.n, c.p, c);
+    }
+    const qs = q.replace(/駅$/, "");
+    for (const s of stations) {
+      const r = s.n === qs ? 0 : s.n.startsWith(qs) ? 1 : s.n.includes(qs) ? 2 : -1;
+      if (r >= 0) push(r + 0.2 - Math.min(s.pax || 0, 3e6) / 1e8, s.n + "駅", s.p + s.cityName, s);
+    }
+    return res.sort((a, b) => a.score - b.score).slice(0, 8);
+  }
+  function renderSug() {
+    placeSug.innerHTML = sugItems.map((it, i) =>
+      `<li data-i="${i}" class="${i === sugIdx ? "on" : ""}">${esc(it.label)}<small>${esc(it.sub)}</small></li>`).join("");
+  }
+  function choosePlace(it) {
+    placeQ.value = it.label;
+    sugItems = [];
+    renderSug();
+    placeQ.blur();
+    clearHit();
+    hideResult();
+    setCenter(it.lat, it.lng, it.label);
+  }
+  placeQ.oninput = () => {
+    const q = placeQ.value.trim();
+    sugItems = q ? searchPlaces(q) : [];
+    sugIdx = sugItems.length ? 0 : -1;
+    renderSug();
+  };
+  placeQ.onkeydown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!sugItems.length) return;
+      sugIdx = (sugIdx + (e.key === "ArrowDown" ? 1 : sugItems.length - 1)) % sugItems.length;
+      renderSug();
+    } else if (e.key === "Enter" && !e.isComposing && sugItems[sugIdx]) {
+      e.preventDefault();
+      choosePlace(sugItems[sugIdx]);
+    } else if (e.key === "Escape") {
+      sugItems = [];
+      renderSug();
+    }
+  };
+  placeQ.onblur = () => setTimeout(() => { sugItems = []; renderSug(); }, 150);
+  placeSug.addEventListener("mousedown", (e) => {
+    const li = e.target.closest("li");
+    if (li) { e.preventDefault(); choosePlace(sugItems[+li.dataset.i]); }
+  });
   $("#wardChk").onchange = (e) => { state.wards = e.target.checked; refreshFilters(); };
   $("#soundChk").onchange = (e) => { state.sound = e.target.checked; };
 
@@ -303,7 +495,7 @@
   function setCenter(lat, lng, label) {
     state.center = { lat, lng };
     localStorage.setItem("tabidarts.center", JSON.stringify(state.center));
-    setStatus(`中心：${label}（地図をクリックで変更）`);
+    setStatus(`中心：${label}（地図クリック・名前検索で変更）`);
     refreshFilters();
     if (!state.busy) zoomTo(homeBox(), 800);
   }
@@ -324,6 +516,7 @@
   // 半径モードでは地図クリックで中心を指定できる
   map.addEventListener("click", (e) => {
     if (state.range !== "radius" || state.busy || !$("#result").classList.contains("hidden")) return;
+    if (e.target.closest(".pin-g")) return;
     const pt = map.createSVGPoint();
     pt.x = e.clientX;
     pt.y = e.clientY;
@@ -500,9 +693,11 @@
   // 画面上で一定の大きさに見せたい要素を、ズームに合わせて更新
   function updateScaled() {
     const s = unitsPerPx();
+    $("#landSide").setAttribute("transform", `translate(0,${3.5 * s})`);
     if (stuckDart) stuckDart.setAttribute("transform", `translate(${stuckPos.x},${stuckPos.y}) rotate(${stuckPos.a}) scale(${s})`);
     $("#radCenter").setAttribute("r", 5 * s);
-    gPins.querySelectorAll("circle").forEach((c) => c.setAttribute("r", 4 * s));
+    gPins.querySelectorAll(".pin").forEach((c) => c.setAttribute("r", 4 * s));
+    gPins.querySelectorAll(".pin-hit").forEach((c) => c.setAttribute("r", (isMobile() ? 14 : 9) * s));
     gHi.querySelectorAll(".st-core").forEach((c) => c.setAttribute("r", 6 * s));
   }
 
@@ -538,6 +733,7 @@
   // ---------------- 市区町村の境界（都道府県ごとに必要なときだけ読む） ----------------
   // 読み込み時に各市区町村の外接矩形も計算しておき、ズーム後は画面内の境界だけ描く
   const muniCache = {};
+  const muniReady = {}; // 読み込み済みの境界データ（都道府県名 → データ）
   function loadMuni(prefName) {
     const pc = String(prefByName[prefName].id).padStart(2, "0");
     if (!muniCache[pc]) {
@@ -546,7 +742,7 @@
         .then((m) => {
           const boxes = {};
           for (const code in m) boxes[code] = fullBBox(m[code]);
-          return { paths: m, boxes };
+          return (muniReady[prefName] = { paths: m, boxes });
         })
         .catch(() => ({ paths: {}, boxes: {} }));
     }
@@ -719,7 +915,7 @@
     fly.style.opacity = 0;
 
     // 3) 命中！
-    setStuck(target.x, target.y, lastAngle, DART_W * 0.55);
+    setStuck(target.x, target.y, lastAngle, DART_W * 0.7);
     sfx.thud();
     restartAnim($("#shaker"), "shake");
     flashAt(tgt.x, tgt.y);
@@ -855,25 +1051,88 @@
       li.innerHTML = `<span class="no">#${String(no).padStart(3, "0")}</span><span><b></b><span class="pl"></span></span>`;
       li.querySelector("b").textContent = h.kind === "pref" ? h.p : h.kind === "station" ? h.n + "駅" : h.n;
       li.querySelector(".pl").textContent = h.kind === "pref" ? "都道府県" : h.kind === "station" ? `${h.p}${h.cityName}` : h.p;
-      li.onclick = async () => {
-        if (state.busy) return;
-        state.busy = true;
-        hideResult();
-        clearHit();
-        prefEls[h.p]?.classList.add("hit");
-        const area = await hitArea(h);
-        await zoomTo(area.box, 900);
-        drawHighlight(h, area);
-        await sleep(h.kind === "station" ? 300 : 1200);
-        showResult(h, no);
-        state.busy = false;
-      };
+      li.onclick = () => openHistory(h, no);
       ol.appendChild(li);
-      el("circle", { cx: h.x, cy: h.y, r: 4, class: "pin" }, gPins);
+      const g = el("g", { class: "pin-g" }, gPins);
+      el("circle", { cx: h.x, cy: h.y, r: 9, class: "pin-hit" }, g);
+      el("circle", { cx: h.x, cy: h.y, r: 4, class: "pin" }, g);
+      g.addEventListener("mouseenter", (e) => showPinTip(h, no, e));
+      g.addEventListener("mousemove", (e) => movePinTip(e));
+      g.addEventListener("mouseleave", hidePinTip);
+      g.addEventListener("click", (e) => { e.stopPropagation(); hidePinTip(); openHistory(h, no); });
     });
     $("#count").textContent = state.history.length;
     updateScaled();
   }
+  async function openHistory(h, no) {
+    if (state.busy) return;
+    state.busy = true;
+    hideResult();
+    clearHit();
+    prefEls[h.p]?.classList.add("hit");
+    const area = await hitArea(h);
+    await zoomTo(area.box, 900);
+    drawHighlight(h, area);
+    await sleep(h.kind === "station" ? 300 : 1200);
+    showResult(h, no);
+    state.busy = false;
+  }
+
+  // 地図上の赤いピンにカーソルを合わせると、その場所の詳細を出す
+  const pinTip = $("#pinTip");
+  function pinTipHTML(h, no) {
+    const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+    let name, place, desc = "", rows = "";
+    if (h.kind === "station") {
+      name = esc(h.n) + "駅" + (h.shin ? ' <span class="badge">新幹線</span>' : "");
+      place = `${esc(h.p)} ${esc(h.cityName)}`;
+      desc = h.desc || "";
+      rows += row("乗降客数", h.pax != null ? `<b>${fmt(h.pax)}</b> 人/日（${h.paxYear}年度）` : "データなし");
+      if (h.lines?.length) rows += row("路線", h.lines.map(esc).join("<br>"));
+    } else if (h.kind === "pref") {
+      const p = prefByName[h.p];
+      name = esc(h.p);
+      place = "都道府県";
+      desc = p.desc || "";
+      if (p.pop != null) rows += row("人口", `<b>${fmt(p.pop)}</b> 人`);
+      if (p.area) rows += row("面積", `${fmt(p.area)} km²`);
+    } else {
+      const c = cityById[h.id] || h;
+      name = esc(h.n);
+      place = esc(h.p) + (h.k ? `　${esc(h.k)}` : "");
+      desc = c.w || c.c || "";
+      if (c.pop != null) rows += row("人口", `<b>${fmt(c.pop)}</b> 人` + (c.dp != null ? `（5年で${c.dp > 0 ? "+" : ""}${c.dp}%）` : ""));
+      if (c.area) rows += row("面積", `${fmt(c.area)} km²`);
+    }
+    if (state.range === "radius" && state.center) rows += row("中心から", `約${Math.round(distKm(state.center, h))} km`);
+    return `<div class="tp">${place}</div><div class="tn"><small>#${String(no).padStart(3, "0")}</small>${name}</div>` +
+      (desc ? `<div class="td">${esc(desc)}${/[。！]$/.test(desc) ? "" : "。"}</div>` : "") +
+      (rows ? `<dl class="tk">${rows}</dl>` : "") +
+      `<div class="tf">クリックで大きく表示</div>`;
+  }
+  function showPinTip(h, no, e) {
+    if (isMobile()) return;
+    hover.style.opacity = 0;
+    pinTip.innerHTML = pinTipHTML(h, no);
+    pinTip.classList.add("show");
+    e.currentTarget.classList.add("on");
+    movePinTip(e);
+  }
+  function movePinTip(e) {
+    hover.style.opacity = 0;
+    const r = stage.getBoundingClientRect();
+    const w = pinTip.offsetWidth, ht = pinTip.offsetHeight;
+    let x = e.clientX - r.left + 16, y = e.clientY - r.top + 16;
+    if (x + w > r.width - 8) x = e.clientX - r.left - w - 16;
+    if (y + ht > r.height - 8) y = Math.max(8, e.clientY - r.top - ht - 16);
+    pinTip.style.left = x + "px";
+    pinTip.style.top = y + "px";
+  }
+  function hidePinTip() {
+    pinTip.classList.remove("show");
+    gPins.querySelectorAll(".pin-g.on").forEach((g) => g.classList.remove("on"));
+  }
+
   function addHistory(t) {
     state.history.push(t);
     if (state.history.length > 200) state.history.shift();
@@ -919,11 +1178,34 @@
     DART_W = isMobile() ? 140 : 220;
     if (!isMobile()) closeDrawer();
     if (!state.busy && $("#result").classList.contains("hidden")) setVB(homeBox());
+    updateScaled();
   });
 
   refreshFilters();
   renderHistory();
   setVB(homeBox());
+  updateScaled(); // 最初の表示範囲に合わせてピン等の大きさを直す
+
+  // ---------------- オープニング画面 ----------------
+  $("#introCities").textContent = fmt(D.cities.filter((c) => c.t !== "ward").length);
+  $("#introStations").textContent = fmt(stations.length);
+  const intro = $("#intro");
+  function startTrip() {
+    if (intro.classList.contains("out")) return;
+    intro.classList.add("out");
+    audio(); // ここでの操作を合図に音を鳴らせるようにしておく
+    if (state.sound) { tone(523, 0.12, "triangle", 0.06); setTimeout(() => tone(784, 0.18, "triangle", 0.06), 110); }
+    setTimeout(() => intro.remove(), 1000);
+  }
+  $("#introBtn").onclick = startTrip;
+  addEventListener("keydown", (e) => {
+    if (intro.isConnected && !intro.classList.contains("out") && (e.code === "Space" || e.code === "Enter")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      startTrip();
+    }
+  }, true);
+  if (/auto|radius=|nointro/.test(location.hash)) intro.remove();
 
   // 動作確認用：#auto で自動1投（#auto-pref / #auto-station でモード指定）
   // #radius=緯度,経度,km を付けると半径モードで開始

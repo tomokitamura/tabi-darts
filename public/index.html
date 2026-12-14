@@ -10,16 +10,44 @@
 <meta property="og:title" content="TABI DARTS ─ ダーツで決める、次の旅">
 <meta property="og:description" content="日本地図にダーツを投げて、全国の市区町村・都道府県・駅から次の旅先を決めよう。">
 <meta property="og:url" content="https://tomokitamura.github.io/tabi-darts/">
-<meta property="og:image" content="https://tomokitamura.github.io/tabi-darts/assets/ogp.png">
+<meta property="og:image" content="https://tomokitamura.github.io/tabi-darts/assets/ogp.jpg">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" as="image" href="assets/hero.jpg" media="(min-aspect-ratio: 1/1)">
+<link rel="preload" as="image" href="assets/hero_m.jpg" media="(max-aspect-ratio: 1/1)">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="bg"></div>
 <div id="stars"></div>
 
+<!-- オープニング画面 -->
+<div id="intro">
+  <picture>
+    <source media="(max-aspect-ratio: 1/1)" srcset="assets/hero_m.jpg">
+    <img class="intro-bg" src="assets/hero.jpg" alt="">
+  </picture>
+  <div class="intro-shade"></div>
+  <div class="intro-body">
+    <img class="intro-emblem" src="assets/emblem.png" alt="">
+    <h1 class="intro-title">TABI<br>DARTS</h1>
+    <p class="intro-copy">日本地図にダーツを投げて、<br>次の旅先を決めよう。</p>
+    <ul class="intro-facts">
+      <li><b>47</b>都道府県</li>
+      <li><b id="introCities">1,909</b>市区町村</li>
+      <li><b id="introStations">9,048</b>駅</li>
+    </ul>
+    <button id="introBtn" class="throw">
+      <span class="throw-main">旅をはじめる</span>
+      <span class="throw-sub">TAP TO START</span>
+    </button>
+  </div>
+</div>
+
 <header class="top">
   <div class="brand">
+    <img class="brand-emblem" src="assets/emblem.png" alt="">
     <span class="brand-en">TABI&nbsp;DARTS</span>
     <span class="brand-ja">ダーツで決める、次の旅</span>
   </div>
@@ -61,7 +89,9 @@
         </defs>
         <rect id="sea" x="-2000" y="-2000" width="5000" height="5000" fill="url(#seaGlow)"/>
         <g id="grid"></g>
+        <path id="landSide" class="land-side"/>
         <g id="prefs"></g>
+        <g id="areaSel"></g>
         <g id="radius" style="display:none">
           <circle id="radArea" class="rad-area"/>
           <circle id="radCenter" class="rad-center"/>
@@ -82,6 +112,7 @@
     </div>
 
     <div id="hoverLabel"></div>
+    <div id="pinTip"></div>
     <div id="flash"></div>
     <div id="bigText"></div>
     <canvas id="confetti"></canvas>
@@ -111,19 +142,30 @@
     <div class="panel">
       <h3>範囲</h3>
       <div class="seg" id="rangeSeg">
-        <button data-range="region" class="on">地方で選ぶ</button>
-        <button data-range="radius">現在地から半径</button>
+        <button data-range="region" class="on">エリアで選ぶ</button>
+        <button data-range="radius">半径で選ぶ</button>
       </div>
       <div id="regionBox">
+        <select id="prefSel" class="sel"></select>
         <div class="chips" id="regionChips"></div>
+        <div id="muniBox" style="display:none">
+          <div class="rad-row"><span>市区町村で絞る</span><b id="muniCount">全域</b></div>
+          <input id="muniQ" class="txt" type="search" placeholder="市区町村名で絞り込み" autocomplete="off">
+          <div class="chips scroll" id="muniChips"></div>
+          <p class="hint" id="muniHint">タップした市区町村だけに当たります（何も選ばなければ県全域）</p>
+        </div>
       </div>
       <div id="radiusBox" style="display:none">
         <div class="rad-row">
           <span>半径</span><b id="radKm">50 km</b>
         </div>
         <input type="range" id="radSlider" min="0" max="10" step="1" value="5">
-        <button id="locBtn" class="mini wide">📍 現在地を取得し直す</button>
-        <p id="radStatus" class="hint">地図をクリックすると中心を変えられます</p>
+        <div class="place">
+          <input id="placeQ" class="txt" type="search" placeholder="駅名・市区町村名で中心を指定" autocomplete="off">
+          <ul id="placeSug" class="sug"></ul>
+        </div>
+        <button id="locBtn" class="mini wide">📍 現在地を中心にする</button>
+        <p id="radStatus" class="hint">地図をクリックしても中心を変えられます</p>
       </div>
     </div>
     <div class="panel grow">
