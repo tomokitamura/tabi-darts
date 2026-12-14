@@ -95,7 +95,9 @@
         <g id="radius" style="display:none">
           <circle id="radArea" class="rad-area"/>
           <circle id="radCenter" class="rad-center"/>
+          <circle id="radHandle" class="rad-handle"/>
         </g>
+        <rect id="boxRect" class="box-rect" style="display:none"/>
         <path id="dotsOff" class="dots off"/>
         <path id="dotsOn" class="dots"/>
         <g id="hilite"></g>
@@ -111,12 +113,23 @@
       </svg>
     </div>
 
+    <button id="homeBtn" class="home-btn" title="表示を元に戻す" aria-label="表示を元に戻す">⤢</button>
     <div id="hoverLabel"></div>
     <div id="pinTip"></div>
     <div id="flash"></div>
     <div id="bigText"></div>
     <canvas id="confetti"></canvas>
     <img id="flyDart" alt="" src="">
+
+    <!-- 指（マウス）で弾いて投げるダーツ -->
+    <div id="launcher" title="上へ弾いて投げる">
+      <img id="launchDart" src="assets/flick/f00.png" alt="" draggable="false">
+      <span class="launch-hint">↑ 弾いて投げる</span>
+    </div>
+    <img id="flickDart" alt="" src="assets/flick/f00.png">
+    <img class="flick-ghost" alt="" src="assets/flick/f00.png">
+    <img class="flick-ghost" alt="" src="assets/flick/f00.png">
+    <img class="flick-ghost" alt="" src="assets/flick/f00.png">
 
     <div id="controls">
       <button id="throwBtn" class="throw">
@@ -141,9 +154,10 @@
     </div>
     <div class="panel">
       <h3>範囲</h3>
-      <div class="seg" id="rangeSeg">
-        <button data-range="region" class="on">エリアで選ぶ</button>
-        <button data-range="radius">半径で選ぶ</button>
+      <div class="seg three" id="rangeSeg">
+        <button data-range="region" class="on">エリア</button>
+        <button data-range="radius">半径</button>
+        <button data-range="box">囲む</button>
       </div>
       <div id="regionBox">
         <select id="prefSel" class="sel"></select>
@@ -165,7 +179,13 @@
           <ul id="placeSug" class="sug"></ul>
         </div>
         <button id="locBtn" class="mini wide">📍 現在地を中心にする</button>
-        <p id="radStatus" class="hint">地図をクリックしても中心を変えられます</p>
+        <p id="radStatus" class="hint">地図をドラッグすると、画面の真ん中が中心になります（クリックでも指定できます）</p>
+        <p class="hint">円のふちの金色の丸をドラッグすると、半径を変えられます</p>
+      </div>
+      <div id="boxBox" style="display:none">
+        <p class="hint" id="boxStatus">地図の上をドラッグして四角く囲むと、その中だけに当たります。</p>
+        <p class="hint">囲む操作中の移動・拡大は、スマホは2本指、PC はホイールで。</p>
+        <button id="boxClear" class="mini wide">囲みを消す</button>
       </div>
     </div>
     <div class="panel grow">

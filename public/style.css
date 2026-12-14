@@ -76,7 +76,48 @@ main {
   box-shadow: inset 0 0 80px rgba(0,0,0,.6), 0 20px 60px rgba(0,0,0,.5);
 }
 #shaker { position: absolute; inset: 0; }
-#map { width: 100%; height: 100%; display: block; }
+#map { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+#map.dragging { cursor: grabbing; }
+#map.dragging .pref { pointer-events: none; }
+.home-btn {
+  position: absolute; top: 14px; right: 14px; z-index: 4; width: 38px; height: 38px; border-radius: 10px;
+  border: 1px solid var(--line); background: rgba(5,10,25,.7); color: var(--gold); font-size: 20px; line-height: 1;
+  cursor: pointer; backdrop-filter: blur(6px); transition: background .15s, transform .15s;
+}
+.rad-handle { fill: var(--gold); stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: ew-resize; filter: drop-shadow(0 0 4px rgba(255,200,90,.8)); }
+#map.edge, #map.edge * { cursor: ew-resize !important; }
+.box-rect { fill: rgba(255, 211, 107, .08); stroke: var(--gold); stroke-width: 1.6; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; pointer-events: none; }
+#map.box-mode { cursor: crosshair; }
+
+/* ---------- 弾いて投げるダーツ ---------- */
+#launcher {
+  position: absolute; right: 10px; bottom: 4px; z-index: 9; width: 165px; height: 220px;
+  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  transition: opacity .3s, transform .3s;
+}
+#launcher.off { opacity: 0; transform: translateY(30px) scale(.8); pointer-events: none; }
+#launcher.grab { cursor: grabbing; }
+#launchDart {
+  position: absolute; left: 0; top: 0; width: 165px; height: 220px; pointer-events: none;
+  filter: drop-shadow(0 14px 14px rgba(0,0,0,.55));
+  transform-origin: 59% 32%;
+}
+#launcher:not(.grab):not(.off) #launchDart { animation: dartIdle 2.6s ease-in-out infinite; }
+@keyframes dartIdle { 50% { transform: translateY(-6px) rotate(2deg); } }
+.launch-hint {
+  position: absolute; left: 58%; bottom: 14px; transform: translateX(-50%); white-space: nowrap;
+  font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--gold);
+  text-shadow: 0 1px 6px rgba(0,0,0,.9); pointer-events: none; animation: hintBob 1.6s ease-in-out infinite;
+}
+#launcher.grab .launch-hint { opacity: 0; }
+@keyframes hintBob { 50% { transform: translate(-50%, -4px); } }
+#flickDart, .flick-ghost {
+  position: absolute; left: 0; top: 0; width: 165px; height: 220px; z-index: 7; pointer-events: none;
+  opacity: 0; transform-origin: 0 0; will-change: transform;
+}
+#flickDart { filter: drop-shadow(0 16px 16px rgba(0,0,0,.55)); }
+.flick-ghost { z-index: 6; filter: blur(1.5px); }
+.home-btn:hover { background: rgba(30,50,90,.85); transform: scale(1.06); }
 
 /* ---------- 地図 ---------- */
 #grid line { stroke: rgba(120,170,255,.07); stroke-width: .6; }
@@ -388,6 +429,8 @@ main {
   main { display: block; height: calc(100dvh - 66px - env(safe-area-inset-top)); padding: 2px 8px calc(8px + env(safe-area-inset-bottom)); }
   #stage { height: 100%; border-radius: 16px; }
   #controls { bottom: 18px; }
+  #launcher { right: -6px; bottom: 60px; width: 132px; height: 176px; }
+  #launchDart, #flickDart, .flick-ghost { width: 132px; height: 176px; }
   .throw { padding: 13px 34px 10px; }
   .throw-main { font-size: 20px; letter-spacing: .12em; white-space: nowrap; }
   #hoverLabel { display: none; }

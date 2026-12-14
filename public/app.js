@@ -79,7 +79,8 @@
   // ---------------- 設定 ----------------
   const state = {
     mode: "city",      // city | pref | station
-    range: "region",   // region | radius
+    range: "region",   // region | radius | box
+    box: null,         // 囲んだ範囲 [x0, y0, x1, y1]（地図の座標）
     center: null,      // {lat, lng}
     area: { pref: null, munis: new Set() }, // エリア指定：都道府県と、その中の市区町村（空なら全域）
     radiusKm: 50,
@@ -158,6 +159,11 @@
       if (!state.center) return [];
       return items.filter((i) => distKm(state.center, i) <= state.radiusKm);
     }
+    if (state.range === "box") {
+      const b = state.box;
+      if (!b) return [];
+      return items.filter((i) => i.x >= b[0] && i.x <= b[2] && i.y >= b[1] && i.y <= b[3]);
+    }
     const { pref, munis } = state.area;
     if (pref) {
       const useMunis = munis.size > 0 && state.mode !== "pref";
@@ -212,7 +218,19 @@
       $(id).setAttribute("cy", y);
     }
     $("#radArea").setAttribute("r", r);
+    $("#radHandle").setAttribute("cx", x + r);
+    $("#radHandle").setAttribute("cy", y);
     updateScaled();
+  }
+  // 囲んだ範囲の表示
+  function drawBox(b = state.box) {
+    const r = $("#boxRect");
+    if (state.range !== "box" || !b) { r.style.display = "none"; return; }
+    r.style.display = "";
+    r.setAttribute("x", b[0]);
+    r.setAttribute("y", b[1]);
+    r.setAttribute("width", b[2] - b[0]);
+    r.setAttribute("height", b[3] - b[1]);
   }
   // 中心(cx,cy)・幅高さ(w,h)をステージの縦横比に合わせた viewBox にする
   function fitBox(cx, cy, w, h, minW = 20) {
@@ -228,6 +246,10 @@
       const [x, y] = proj(state.center.lng, state.center.lat);
       const r = kmToUnits(state.radiusKm, state.center.lat) * 1.25;
       return fitBox(x, y, r * 2, r * 2, 8);
+    }
+    if (state.range === "box" && state.box) {
+      const b = state.box;
+      return fitBox((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) * 1.3, (b[3] - b[1]) * 1.3, 8);
     }
     return regionBox();
   }
@@ -402,6 +424,9 @@
     state.range = r;
     $("#regionBox").style.display = r === "region" ? "" : "none";
     $("#radiusBox").style.display = r === "radius" ? "" : "none";
+    $("#boxBox").style.display = r === "box" ? "" : "none";
+    map.classList.toggle("box-mode", r === "box");
+    drawBox();
     drawAreaSel();
     refreshFilters();
   }
@@ -492,40 +517,260 @@
     s.textContent = msg;
     s.classList.toggle("err", !!err);
   }
-  function setCenter(lat, lng, label) {
+  function setCenter(lat, lng, label, keepView = false) {
     state.center = { lat, lng };
     localStorage.setItem("tabidarts.center", JSON.stringify(state.center));
-    setStatus(`中心：${label}（地図クリック・名前検索で変更）`);
+    setStatus(`中心：${label}（地図のドラッグ・クリック・名前検索で変更）`);
     refreshFilters();
-    if (!state.busy) zoomTo(homeBox(), 800);
+    if (!state.busy && !keepView) zoomTo(homeBox(), 800);
+  }
+  // SVG 座標 → 緯度経度
+  const unproj = (x, y) => ({
+    lng: ((x / D.proj.k) * 180) / Math.PI + D.proj.lng0,
+    lat: ((2 * Math.atan(Math.exp(mercY(D.proj.lat1) - y / D.proj.k)) - Math.PI / 2) * 180) / Math.PI,
+  });
+  // いちばん近い市区町村の名前（「◯◯付近」の表示用）
+  function nearPlace(pt) {
+    let best = null, bd = Infinity;
+    for (const c of D.cities) {
+      if (c.t === "parent") continue;
+      const d = (c.lat - pt.lat) ** 2 + ((c.lng - pt.lng) * Math.cos((pt.lat * Math.PI) / 180)) ** 2;
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best && Math.sqrt(bd) * 111 < 40 ? `${best.p}${best.n}付近` : `北緯${pt.lat.toFixed(2)}° 東経${pt.lng.toFixed(2)}°`;
   }
   function locate() {
+    // 取得を待つあいだに名前やドラッグで中心を選んだら、結果で上書きしない
+    const before = state.center;
     const fail = (msg) => {
+      if (state.center !== before) return;
       const saved = JSON.parse(localStorage.getItem("tabidarts.center") || "null");
       if (saved && !state.center) setCenter(saved.lat, saved.lng, "前回の中心");
-      setStatus(msg + "。地図をクリックして中心を選んでください", true);
+      setStatus(msg + "。地図をドラッグ・クリックするか、名前で中心を選んでください", true);
     };
     if (!navigator.geolocation) return fail("このブラウザは位置情報に対応していません");
     setStatus("現在地を取得中…");
     navigator.geolocation.getCurrentPosition(
-      (pos) => setCenter(pos.coords.latitude, pos.coords.longitude, "現在地"),
+      (pos) => { if (state.center === before) setCenter(pos.coords.latitude, pos.coords.longitude, "現在地"); },
       () => fail("現在地を取得できませんでした"),
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 }
     );
   }
   // 半径モードでは地図クリックで中心を指定できる
   map.addEventListener("click", (e) => {
+    if (justDragged) return; // ドラッグの終わりはクリック扱いにしない
     if (state.range !== "radius" || state.busy || !$("#result").classList.contains("hidden")) return;
     if (e.target.closest(".pin-g")) return;
     const pt = map.createSVGPoint();
     pt.x = e.clientX;
     pt.y = e.clientY;
     const p = pt.matrixTransform(map.getScreenCTM().inverse());
-    const lng = ((p.x / D.proj.k) * 180) / Math.PI + D.proj.lng0;
-    const lat = ((2 * Math.atan(Math.exp(mercY(D.proj.lat1) - p.y / D.proj.k)) - Math.PI / 2) * 180) / Math.PI;
+    const c = unproj(p.x, p.y);
     clearHit();
-    setCenter(lat, lng, `北緯${lat.toFixed(2)}° 東経${lng.toFixed(2)}°`);
+    setCenter(c.lat, c.lng, nearPlace(c));
   });
+
+  // ---------------- ドラッグで移動・ホイール／ピンチで拡大縮小 ----------------
+  // 半径モードでは「画面の真ん中」が半径の中心になる（地図を動かして中心を合わせる）
+  let justDragged = false;
+  const pointers = new Map();
+  let gesture = null;
+  const canGesture = () => !state.busy && $("#result").classList.contains("hidden");
+  const screenCenter = () => ({ x: vb[0] + vb[2] / 2, y: vb[1] + vb[3] / 2 });
+  // 拡大縮小の限度と、日本から大きく離れないための枠
+  function clampVB(v) {
+    let [x, y, w, h] = v;
+    const ar = h / w;
+    const maxW = BASE_VB[2] * 1.6, minW = 4;
+    if (w > maxW) { x += (w - maxW) / 2; y += (h - maxW * ar) / 2; w = maxW; h = maxW * ar; }
+    if (w < minW) { x += (w - minW) / 2; y += (h - minW * ar) / 2; w = minW; h = minW * ar; }
+    const cx = Math.min(Math.max(x + w / 2, -100), D.width + 100);
+    const cy = Math.min(Math.max(y + h / 2, -100), D.height + 100);
+    return [cx - w / 2, cy - h / 2, w, h];
+  }
+  // 半径の円を画面の真ん中に置く（ドラッグ中は円だけ動かし、離したときに対象を数え直す）
+  function followCenter(commit) {
+    if (state.range !== "radius") return;
+    const c = unproj(screenCenter().x, screenCenter().y);
+    if (commit) { $("#placeQ").value = ""; setCenter(c.lat, c.lng, nearPlace(c), true); return; }
+    state.center = c;
+    drawRadius();
+  }
+  function zoomAt(k, sx, sy) {
+    // k > 1 で拡大。(sx, sy) は画面上の基準点（半径モードでは画面の真ん中）
+    const r = map.getBoundingClientRect();
+    if (state.range === "radius") { sx = r.left + r.width / 2; sy = r.top + r.height / 2; }
+    const upp = unitsPerPx();
+    const px = vb[0] + (sx - r.left) * upp, py = vb[1] + (sy - r.top) * upp;
+    const w = vb[2] / k, h = vb[3] / k;
+    setVB(clampVB([px - (px - vb[0]) / k, py - (py - vb[1]) / k, w, h]));
+    updateScaled();
+  }
+  function stopTweens() {
+    zoomSeq++;
+    map.classList.remove("zooming");
+  }
+  // 画面上の点 → 地図の座標
+  function svgPt(cx, cy) {
+    const r = map.getBoundingClientRect(), upp = unitsPerPx();
+    return { x: vb[0] + (cx - r.left) * upp, y: vb[1] + (cy - r.top) * upp };
+  }
+  // 半径の円のふちの近くか（ふちをつかんで半径を変える）
+  function nearEdge(cx, cy, touch) {
+    if (state.range !== "radius" || !state.center) return false;
+    const [x, y] = proj(state.center.lng, state.center.lat);
+    const p = svgPt(cx, cy), upp = unitsPerPx();
+    const rUnits = kmToUnits(state.radiusKm, state.center.lat);
+    const d = Math.hypot(p.x - x, p.y - y);
+    const onKnob = Math.hypot(p.x - (x + rUnits), p.y - y) < (touch ? 26 : 14) * upp;
+    return onKnob || Math.abs(d - rUnits) < (touch ? 14 : 8) * upp;
+  }
+  const RADIUS_MIN = 1, RADIUS_MAX = 800;
+  function setRadiusKm(km, commit) {
+    km = Math.min(RADIUS_MAX, Math.max(RADIUS_MIN, km));
+    km = km < 20 ? Math.round(km) : km < 100 ? Math.round(km / 5) * 5 : Math.round(km / 10) * 10;
+    state.radiusKm = km;
+    $("#radKm").textContent = km + " km";
+    let bi = 0;
+    RADII.forEach((r, i) => { if (Math.abs(r - km) < Math.abs(RADII[bi] - km)) bi = i; });
+    $("#radSlider").value = bi;
+    if (commit) refreshFilters(); else drawRadius();
+  }
+  map.addEventListener("pointerdown", (e) => {
+    if (!canGesture() || (e.pointerType === "mouse" && e.button !== 0)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) {
+      const touch = e.pointerType !== "mouse";
+      if (nearEdge(e.clientX, e.clientY, touch)) {
+        gesture = { type: "resize", moved: true, id: e.pointerId };
+        stopTweens();
+        map.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      } else if (state.range === "box") {
+        gesture = { type: "box", sx: e.clientX, sy: e.clientY, p0: svgPt(e.clientX, e.clientY), moved: false, id: e.pointerId };
+      } else {
+        gesture = { type: "pan", sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, id: e.pointerId };
+      }
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      gesture = { type: "pinch", dist: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, moved: true };
+      stopTweens();
+      for (const id of pointers.keys()) try { map.setPointerCapture(id); } catch (_) { /* 無視 */ }
+    }
+  });
+  map.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId) || !gesture) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (gesture.type === "resize") {
+      const [x, y] = proj(state.center.lng, state.center.lat);
+      const p = svgPt(e.clientX, e.clientY);
+      setRadiusKm(Math.hypot(p.x - x, p.y - y) / kmToUnits(1, state.center.lat), false);
+      return;
+    }
+    if (gesture.type === "box") {
+      if (!gesture.moved) {
+        if (Math.hypot(e.clientX - gesture.sx, e.clientY - gesture.sy) < 6) return;
+        gesture.moved = true;
+        hidePinTip();
+        try { map.setPointerCapture(e.pointerId); } catch (_) { /* 無視 */ }
+      }
+      const p = svgPt(e.clientX, e.clientY), a = gesture.p0;
+      gesture.rect = [Math.min(a.x, p.x), Math.min(a.y, p.y), Math.max(a.x, p.x), Math.max(a.y, p.y)];
+      drawBox(gesture.rect);
+      return;
+    }
+    if (gesture.type === "pan") {
+      if (!gesture.moved) {
+        // 少し動くまではクリック（ピンや地図のクリック）として扱う
+        if (Math.hypot(e.clientX - gesture.sx, e.clientY - gesture.sy) < 6) return;
+        gesture.moved = true;
+        stopTweens();
+        hidePinTip();
+        hover.style.opacity = 0;
+        map.classList.add("dragging");
+        try { map.setPointerCapture(e.pointerId); } catch (_) { /* 無視 */ }
+      }
+      const upp = unitsPerPx();
+      const dx = (e.clientX - gesture.lx) * upp, dy = (e.clientY - gesture.ly) * upp;
+      gesture.lx = e.clientX;
+      gesture.ly = e.clientY;
+      setVB(clampVB([vb[0] - dx, vb[1] - dy, vb[2], vb[3]]));
+      updateScaled();
+      followCenter(false);
+    } else if (gesture.type === "pinch" && pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      // 2本指の移動ぶんだけ動かしてから、間隔の変化ぶん拡大縮小
+      if (state.range !== "radius") {
+        const upp = unitsPerPx();
+        setVB(clampVB([vb[0] - (mx - gesture.mx) * upp, vb[1] - (my - gesture.my) * upp, vb[2], vb[3]]));
+      }
+      zoomAt(dist / gesture.dist, mx, my);
+      gesture.dist = dist;
+      gesture.mx = mx;
+      gesture.my = my;
+    }
+  });
+  function endPointer(e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    if (!gesture) return;
+    if (pointers.size === 0) {
+      if (gesture.moved) {
+        justDragged = true;
+        setTimeout(() => (justDragged = false), 0);
+        map.classList.remove("dragging");
+        if (gesture.type === "resize") setRadiusKm(state.radiusKm, true);
+        else if (gesture.type === "box") commitBox(gesture.rect);
+        else followCenter(true);
+      }
+      gesture = null;
+    } else if (gesture.type === "pinch" && pointers.size === 1) {
+      // 1本指が残ったら、そのまま移動を続ける
+      const [id, p] = [...pointers.entries()][0];
+      gesture = { type: "pan", sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: true, id };
+    }
+  }
+  map.addEventListener("pointerup", endPointer);
+  // ふちに近づいたらカーソルを変える（PC）
+  map.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse" && !gesture) map.classList.toggle("edge", canGesture() && nearEdge(e.clientX, e.clientY, false));
+  });
+  function commitBox(rect) {
+    if (!rect) return;
+    const upp = unitsPerPx();
+    if ((rect[2] - rect[0]) / upp < 12 || (rect[3] - rect[1]) / upp < 12) { drawBox(); return; }
+    state.box = rect;
+    clearHit();
+    drawBox();
+    refreshFilters();
+    const a = unproj(rect[0], rect[3]), b = unproj(rect[2], rect[1]);
+    const w = distKm({ lat: a.lat, lng: a.lng }, { lat: a.lat, lng: b.lng });
+    const h = distKm({ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: a.lng });
+    $("#boxStatus").textContent = `囲んだ範囲：${nearPlace(unproj((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2))}を中心に 約${Math.round(w)}×${Math.round(h)}km。もう一度なぞると囲み直せます。`;
+  }
+  $("#boxClear").onclick = () => {
+    state.box = null;
+    drawBox();
+    refreshFilters();
+    $("#boxStatus").textContent = "地図の上をドラッグして四角く囲むと、その中だけに当たります。";
+  };
+  map.addEventListener("pointercancel", endPointer);
+  // ホイール（トラックパッドの2本指操作を含む）で拡大縮小
+  let wheelTimer = 0;
+  map.addEventListener("wheel", (e) => {
+    if (!canGesture()) return;
+    e.preventDefault();
+    stopTweens();
+    hidePinTip();
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    zoomAt(Math.exp(-dy * 0.0022), e.clientX, e.clientY);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => followCenter(true), 250);
+  }, { passive: false });
+  // 表示範囲を元に戻すボタン
+  $("#homeBtn").onclick = () => { if (canGesture()) zoomTo(homeBox(), 700); };
 
   // ---------------- 効果音（WebAudioで合成） ----------------
   let ac;
@@ -696,18 +941,25 @@
     $("#landSide").setAttribute("transform", `translate(0,${3.5 * s})`);
     if (stuckDart) stuckDart.setAttribute("transform", `translate(${stuckPos.x},${stuckPos.y}) rotate(${stuckPos.a}) scale(${s})`);
     $("#radCenter").setAttribute("r", 5 * s);
+    $("#radHandle").setAttribute("r", (isMobile() ? 10 : 7) * s);
     gPins.querySelectorAll(".pin").forEach((c) => c.setAttribute("r", 4 * s));
     gPins.querySelectorAll(".pin-hit").forEach((c) => c.setAttribute("r", (isMobile() ? 14 : 9) * s));
     gHi.querySelectorAll(".st-core").forEach((c) => c.setAttribute("r", 6 * s));
   }
 
-  function setStuck(x, y, angleDeg, widthPx) {
+  // sprite を渡すと、後ろから見たダーツ（弾いて投げたとき）を先端の位置に合わせて刺す
+  function setStuck(x, y, angleDeg, widthPx, sprite = null) {
     gStuck.innerHTML = "";
     stuckPos = { x, y, a: angleDeg };
     stuckDart = el("g", {}, gStuck);
     const wob = el("g", {}, stuckDart);
-    const h = widthPx * dartRatio;
-    el("image", { href: dartSrc, x: -widthPx, y: -h / 2, width: widthPx, height: h }, wob);
+    if (sprite) {
+      const h = widthPx * sprite.ratio;
+      el("image", { href: sprite.src, x: -widthPx * sprite.tipX, y: -h * sprite.tipY, width: widthPx, height: h }, wob);
+    } else {
+      const h = widthPx * dartRatio;
+      el("image", { href: dartSrc, x: -widthPx, y: -h / 2, width: widthPx, height: h }, wob);
+    }
     updateScaled();
     tween(900, (_, t) => {
       wob.setAttribute("transform", `rotate(${Math.sin(t * 40) * 7 * (1 - t)})`);
@@ -842,9 +1094,121 @@
   }
 
   // ---------------- メイン演出 ----------------
-  async function throwDart() {
+  // ---------------- 弾いて投げる（Blender で描いた、後ろから見たダーツのコマ画像） ----------------
+  const FLICK = { frames: 12, tipX: 0.5909, tipY: 0.318, ratio: 400 / 300 };
+  const flickSrc = (i) => `assets/flick/f${String(((i % FLICK.frames) + FLICK.frames) % FLICK.frames).padStart(2, "0")}.png`;
+  for (let i = 0; i < FLICK.frames; i++) new Image().src = flickSrc(i); // 先読み
+  const launcher = $("#launcher"), launchDart = $("#launchDart");
+  const flickDart = $("#flickDart"), ghosts = [...document.querySelectorAll(".flick-ghost")];
+  // 置いてあるダーツはゆっくり回して、立体感を見せる
+  let idleFrame = 0;
+  setInterval(() => {
+    if (!launcher.classList.contains("grab")) launchDart.src = flickSrc(++idleFrame);
+  }, 140);
+  // 先端が (x, y) に来るように置く（ステージ内の座標）
+  function placeFlick(img, x, y, scale, frame, opacity) {
+    const w = img.offsetWidth, h = img.offsetHeight;
+    img.src = flickSrc(frame);
+    img.style.opacity = opacity;
+    img.style.transform = `translate(${x - w * FLICK.tipX * scale}px, ${y - h * FLICK.tipY * scale}px) scale(${scale})`;
+  }
+  async function flickFlight(rel, tgt) {
+    const w = flickDart.offsetWidth;
+    const endW = DART_W * 0.42;            // 刺さったときの大きさ
+    const endS = endW / w;
+    const speed = Math.min(4000, Math.hypot(rel.vx, rel.vy));
+    const dur = Math.max(360, 760 - speed * 0.1);
+    const p0 = { x: rel.x, y: rel.y }, p2 = { x: tgt.x, y: tgt.y };
+    const dist = Math.hypot(p2.x - p0.x, p2.y - p0.y);
+    // 弾いた向きに少しふくらみ、上へ持ち上がってから落ちる弧
+    const p1 = {
+      x: (p0.x + p2.x) / 2 + Math.max(-1, Math.min(1, rel.vx / 1500)) * dist * 0.25,
+      y: Math.min(p0.y, p2.y) - Math.min(dist * 0.2, 110),
+    };
+    sfx.whoosh();
+    const trail = [];
+    let lastFr = 0;
+    const spin = 18 + speed / 120;         // 回転の速さ（コマ/秒ではなく「回る量」）
+    await tween(dur, (e) => {
+      const u = 1 - e;
+      const x = u * u * p0.x + 2 * u * e * p1.x + e * e * p2.x;
+      const y = u * u * p0.y + 2 * u * e * p1.y + e * e * p2.y;
+      const sc = 1 / (1 + e * (1 / endS - 1)); // 遠ざかるほど小さく（遠近法）
+      const fr = Math.floor(e * spin);
+      lastFr = fr;
+      placeFlick(flickDart, x, y, sc, fr, 1);
+      trail.unshift({ x, y, sc, fr });
+      ghosts.forEach((g, i) => {
+        const t = trail[(i + 1) * 2];
+        if (t) placeFlick(g, t.x, t.y, t.sc, t.fr, 0.32 - i * 0.09);
+      });
+    }, (t) => t * (2 - t * 0.85));
+    flickDart.style.opacity = 0;
+    ghosts.forEach((g) => (g.style.opacity = 0));
+    return { w: endW, frame: lastFr };
+  }
+
+  // ランチャーの操作：つかんで（照準が回り出す）→ 上へ弾いて離すと投げる
+  let lgrab = null;
+  launcher.addEventListener("pointerdown", (e) => {
+    if (state.busy || !$("#result").classList.contains("hidden") || !poolSize(currentPool())) return;
+    e.preventDefault();
+    launcher.setPointerCapture(e.pointerId);
+    launcher.classList.add("grab");
+    audio();
+    let resolve;
+    const released = new Promise((r) => (resolve = r));
+    const g = (lgrab = { id: e.pointerId, sx: e.clientX, sy: e.clientY, samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }], resolve, alive: true });
+    closeDrawer();
+    throwDart({ released }).then((ok) => {
+      g.alive = false;
+      launcher.classList.remove("off");
+      if (!ok) launcher.classList.remove("grab");
+    });
+  });
+  launcher.addEventListener("pointermove", (e) => {
+    if (!lgrab || e.pointerId !== lgrab.id) return;
+    const now = performance.now();
+    lgrab.samples.push({ x: e.clientX, y: e.clientY, t: now });
+    while (lgrab.samples.length > 2 && now - lgrab.samples[0].t > 90) lgrab.samples.shift();
+    const dx = e.clientX - lgrab.sx, dy = e.clientY - lgrab.sy;
+    // 引くと少し大きく、横に振ると傾く
+    const pull = Math.max(0, dy) / 160;
+    launchDart.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx * 0.12}deg) scale(${1 + pull * 0.15})`;
+  });
+  function launchEnd(e) {
+    if (!lgrab || e.pointerId !== lgrab.id) return;
+    const g = lgrab;
+    lgrab = null;
+    const now = performance.now();
+    const a = g.samples[0], b = { x: e.clientX, y: e.clientY, t: now };
+    const dt = Math.max(16, b.t - a.t) / 1000;
+    const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
+    const flicked = g.alive && e.type === "pointerup" && (vy < -450 || (b.y - g.sy < -70 && vy < -150));
+    if (flicked) {
+      // 離した位置から飛ばす（ランチャーのダーツは隠して、飛ぶ方に引き継ぐ）
+      const r = launchDart.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+      const x = r.left - sr.left + r.width * FLICK.tipX, y = r.top - sr.top + r.height * FLICK.tipY;
+      launcher.classList.add("off");
+      launcher.classList.remove("grab");
+      launchDart.style.transform = "";
+      if (navigator.vibrate) navigator.vibrate(15);
+      g.resolve({ x, y, vx, vy });
+    } else {
+      launcher.classList.remove("grab");
+      launchDart.animate([{ transform: launchDart.style.transform || "none" }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.3,1.6,.5,1)" });
+      launchDart.style.transform = "";
+      g.resolve(null);
+    }
+  }
+  launcher.addEventListener("pointerup", launchEnd);
+  launcher.addEventListener("pointercancel", launchEnd);
+
+  // flick を渡すと「弾いて投げる」：指を離す（flick.released が決まる）まで照準が回り続ける
+  async function throwDart(flick = null) {
+    if (flick && !(flick instanceof Object && flick.released)) flick = null; // ボタンのクリックイベント対策
     const pool = currentPool();
-    if (state.busy || !poolSize(pool)) return;
+    if (state.busy || !poolSize(pool)) return false;
     state.busy = true;
     $("#throwBtn").disabled = true;
     hideResult();
@@ -871,11 +1235,8 @@
     const margin = 30 * unitsPerPx();
     const visible = pool.filter((i) => inView(i, vb, margin));
     const hopPool = visible.length >= 5 ? visible : pool;
-    const hops = 16;
     let lastScan = null;
-    for (let i = 0; i <= hops; i++) {
-      const next = i === hops ? target : rand(hopPool);
-      const dur = 70 + Math.pow(i / hops, 2.4) * 420;
+    const hop = async (next, dur, i) => {
       const from = { ...cur };
       await tween(dur, (e) => {
         cur = { x: from.x + (next.x - from.x) * e, y: from.y + (next.y - from.y) * e };
@@ -885,15 +1246,39 @@
       lastScan = prefEls[next.p];
       lastScan?.classList.add("scan");
       sfx.tick(i);
+    };
+    let release = null;
+    if (flick) {
+      // 指を離すまで照準が駆け回る
+      let done = false;
+      flick.released.then((r) => { release = r; done = true; });
+      for (let i = 0; !done; i++) await hop(rand(hopPool), 95, i % 8);
+      if (!release) {
+        // 弾かずに離した：やめる
+        reticle.style.display = "none";
+        lastScan?.classList.remove("scan");
+        state.busy = false;
+        refreshFilters();
+        return false;
+      }
+      await hop(target, 170, 8);
+      sfx.lock();
+    } else {
+      const hops = 16;
+      for (let i = 0; i <= hops; i++) await hop(i === hops ? target : rand(hopPool), 70 + Math.pow(i / hops, 2.4) * 420, i);
+      sfx.lock();
+      await sleep(380);
     }
-    sfx.lock();
-    await sleep(380);
     reticle.style.display = "none";
     lastScan?.classList.remove("scan");
 
     // 2) ダーツが画面手前から飛んでくる
     const tgt = toScreen(target.x, target.y);
     const sr = stage.getBoundingClientRect();
+    if (release) {
+      const f = await flickFlight(release, tgt);
+      setStuck(target.x, target.y, 0, f.w, { src: flickSrc(f.frame), tipX: FLICK.tipX, tipY: FLICK.tipY, ratio: FLICK.ratio });
+    } else {
     const start = { x: sr.width + 120, y: sr.height + 160 };
     const ctrl = { x: (start.x + tgt.x) / 2 + 80, y: Math.min(start.y, tgt.y) - 260 };
     const fly = $("#flyDart");
@@ -913,9 +1298,10 @@
       fly.style.transform = `translate(${x - DART_W}px, ${y - h / 2}px) rotate(${lastAngle}deg) scale(${scale})`;
     }, ease.in);
     fly.style.opacity = 0;
+    setStuck(target.x, target.y, lastAngle, DART_W * 0.7);
+    }
 
     // 3) 命中！
-    setStuck(target.x, target.y, lastAngle, DART_W * 0.7);
     sfx.thud();
     restartAnim($("#shaker"), "shake");
     flashAt(tgt.x, tgt.y);
@@ -938,6 +1324,7 @@
     burst(innerWidth / 2, innerHeight * 0.45, 160, "confetti");
     state.busy = false;
     $("#throwBtn").disabled = false;
+    return true;
   }
 
   // ズームは「拡大率」を等比で変化させる（幅を直線補間すると最後に急に寄ってカクついて見える）。
