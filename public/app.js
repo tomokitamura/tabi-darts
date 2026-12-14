@@ -119,7 +119,7 @@
   const gPrefs = $("#prefs");
   const hover = $("#hoverLabel");
   for (const p of D.prefs) {
-    const path = el("path", { d: p.d, class: "pref" }, gPrefs);
+    const path = el("path", { d: p.d, class: "pref", "data-name": p.name }, gPrefs);
     prefEls[p.name] = path;
     path.addEventListener("mousemove", (e) => {
       const r = stage.getBoundingClientRect();
@@ -343,7 +343,7 @@
     chips.style.display = pref ? "none" : "";
     buildMuniChips();
     syncArea();
-    if (pref) loadMuni(pref).then(() => { if (state.area.pref === pref) { drawAreaSel(); refocus(); } });
+    if (pref) loadMuni(pref).then(() => { if (state.area.pref === pref) { drawAreaSel(); drawMuniPick(); refocus(); } });
   }
   function buildMuniChips() {
     muniChips.innerHTML = "";
@@ -377,7 +377,7 @@
       b.style.display = !q || !b.dataset.id || b.textContent.includes(q) || b.dataset.k.includes(q) ? "" : "none";
     });
   };
-  function syncArea() {
+  function syncArea(keepView = false) {
     const { pref, munis } = state.area;
     $("#muniBox").style.display = pref ? "" : "none";
     const prefMode = state.mode === "pref";
@@ -385,13 +385,46 @@
     $("#muniQ").disabled = prefMode;
     $("#muniHint").textContent = prefMode
       ? "都道府県モードでは市区町村の指定は使われません"
-      : "タップした市区町村だけに当たります（何も選ばなければ県全域）";
+      : "タップした市区町村だけに当たります（何も選ばなければ県全域）。地図の市区町村を押しても選べます";
     muniChips.querySelectorAll(".chip").forEach((b) =>
       b.classList.toggle("on", b.dataset.id ? munis.has(b.dataset.id) : munis.size === 0));
     $("#muniCount").textContent = munis.size ? `${munis.size} 市区町村` : "全域";
     drawAreaSel();
+    drawMuniPick();
     refreshFilters();
-    refocus();
+    if (!keepView) refocus();
+  }
+  // 都道府県を選んでいるときは、地図上の市区町村をクリック／タップで選べるようにする
+  function drawMuniPick() {
+    const g = $("#muniPick");
+    g.innerHTML = "";
+    const { pref, munis } = state.area;
+    const md = pref && muniReady[pref];
+    if (state.range !== "region" || !md || state.mode === "pref") return;
+    for (const u of unitsByPref[pref]) {
+      const d = md.paths[u.id];
+      if (!d) continue;
+      el("path", { d, class: "muni-pick" + (munis.has(u.id) ? " on" : ""), "data-id": u.id, "data-n": u.n }, g);
+    }
+  }
+  $("#muniPick").addEventListener("mousemove", (e) => {
+    const t = e.target.closest(".muni-pick");
+    if (!t || map.classList.contains("dragging")) return;
+    const r = stage.getBoundingClientRect();
+    hover.textContent = t.dataset.n + (t.classList.contains("on") ? "（選択中）" : "");
+    hover.style.left = e.clientX - r.left + 14 + "px";
+    hover.style.top = e.clientY - r.top + 10 + "px";
+    hover.style.opacity = 1;
+  });
+  $("#muniPick").addEventListener("mouseleave", () => (hover.style.opacity = 0));
+  // 画面上部に短いお知らせを出す
+  let toastTimer = 0;
+  function toast(msg) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
   }
   // 選んだ市区町村の範囲を地図に点線で示す
   function drawAreaSel() {
@@ -425,6 +458,7 @@
     $("#regionBox").style.display = r === "region" ? "" : "none";
     $("#radiusBox").style.display = r === "radius" ? "" : "none";
     $("#boxBox").style.display = r === "box" ? "" : "none";
+    drawMuniPick();
     map.classList.toggle("box-mode", r === "box");
     drawBox();
     drawAreaSel();
@@ -559,8 +593,10 @@
   // 半径モードでは地図クリックで中心を指定できる
   map.addEventListener("click", (e) => {
     if (justDragged) return; // ドラッグの終わりはクリック扱いにしない
-    if (state.range !== "radius" || state.busy || !$("#result").classList.contains("hidden")) return;
+    if (state.busy || !$("#result").classList.contains("hidden")) return;
     if (e.target.closest(".pin-g")) return;
+    if (state.range === "region") { regionClick(e); return; }
+    if (state.range !== "radius") return;
     const pt = map.createSVGPoint();
     pt.x = e.clientX;
     pt.y = e.clientY;
@@ -569,6 +605,34 @@
     clearHit();
     setCenter(c.lat, c.lng, nearPlace(c));
   });
+
+  // エリアモードで地図を押したとき：全国表示なら都道府県を選んで寄る／都道府県表示なら市区町村を選ぶ
+  function regionClick(e) {
+    const mp = e.target.closest(".muni-pick");
+    if (mp) {
+      const m = state.area.munis, id = mp.dataset.id;
+      m.has(id) ? m.delete(id) : m.add(id);
+      clearHit();
+      syncArea(true); // 続けて選べるよう、表示範囲は動かさない
+      toast(m.size ? `${mp.dataset.n}を${m.has(id) ? "追加" : "外"}しました（${m.size}市区町村）` : `${state.area.pref}全域が対象です`);
+      return;
+    }
+    const pe = e.target.closest(".pref");
+    if (pe && pe.dataset.name !== state.area.pref) {
+      clearHit();
+      setAreaPref(pe.dataset.name);
+      toast(`${pe.dataset.name}を選びました。` + (state.mode === "pref" ? "" : "市区町村を押すと絞り込めます。") + (isMobile() ? "ピンチで縮小すると全国に戻ります" : "ホイールで縮小すると全国に戻ります"));
+    }
+  }
+  // 都道府県を表示しているときに大きく縮小したら、全国に戻す
+  function checkZoomOutPop() {
+    if (state.range !== "region" || !state.area.pref || state.busy) return;
+    const pb = regionBox();
+    if (vb[2] > pb[2] * 2.2) {
+      setAreaPref(null);
+      toast("全国に戻りました");
+    }
+  }
 
   // ---------------- ドラッグで移動・ホイール／ピンチで拡大縮小 ----------------
   // 半径モードでは「画面の真ん中」が半径の中心になる（地図を動かして中心を合わせる）
@@ -724,6 +788,7 @@
         if (gesture.type === "resize") setRadiusKm(state.radiusKm, true);
         else if (gesture.type === "box") commitBox(gesture.rect);
         else followCenter(true);
+        checkZoomOutPop();
       }
       gesture = null;
     } else if (gesture.type === "pinch" && pointers.size === 1) {
@@ -767,7 +832,7 @@
     const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     zoomAt(Math.exp(-dy * 0.0022), e.clientX, e.clientY);
     clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => followCenter(true), 250);
+    wheelTimer = setTimeout(() => { followCenter(true); checkZoomOutPop(); }, 250);
   }, { passive: false });
   // 表示範囲を元に戻すボタン
   $("#homeBtn").onclick = () => { if (canGesture()) zoomTo(homeBox(), 700); };

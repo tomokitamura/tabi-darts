@@ -117,6 +117,19 @@ main {
 }
 #flickDart { filter: drop-shadow(0 16px 16px rgba(0,0,0,.55)); }
 .flick-ghost { z-index: 6; filter: blur(1.5px); }
+.muni-pick { fill: transparent; stroke: rgba(255,255,255,.28); stroke-width: .8; vector-effect: non-scaling-stroke; cursor: pointer; transition: fill .15s; }
+.muni-pick:hover { fill: rgba(255, 211, 107, .16); }
+.muni-pick.on { fill: rgba(255, 211, 107, .32); stroke: var(--gold); stroke-width: 1.4; }
+#map.zooming .muni-pick { stroke: none; }
+#map.dragging .muni-pick { pointer-events: none; }
+.pref { cursor: pointer; }
+#toast {
+  position: absolute; left: 50%; top: 16px; z-index: 8; transform: translate(-50%, -12px); max-width: 86%;
+  padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 700; text-align: center;
+  background: rgba(5,10,25,.88); border: 1px solid var(--gold); color: var(--ink);
+  opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
 .home-btn:hover { background: rgba(30,50,90,.85); transform: scale(1.06); }
 
 /* ---------- 地図 ---------- */

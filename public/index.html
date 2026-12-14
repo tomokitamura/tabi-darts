@@ -91,6 +91,7 @@
         <g id="grid"></g>
         <path id="landSide" class="land-side"/>
         <g id="prefs"></g>
+        <g id="muniPick"></g>
         <g id="areaSel"></g>
         <g id="radius" style="display:none">
           <circle id="radArea" class="rad-area"/>
@@ -115,6 +116,7 @@
 
     <button id="homeBtn" class="home-btn" title="表示を元に戻す" aria-label="表示を元に戻す">⤢</button>
     <div id="hoverLabel"></div>
+    <div id="toast"></div>
     <div id="pinTip"></div>
     <div id="flash"></div>
     <div id="bigText"></div>
@@ -161,12 +163,13 @@
       </div>
       <div id="regionBox">
         <select id="prefSel" class="sel"></select>
+        <p class="hint" style="margin:-4px 0 8px">地図の都道府県を押しても選べます。縮小すると全国に戻ります</p>
         <div class="chips" id="regionChips"></div>
         <div id="muniBox" style="display:none">
           <div class="rad-row"><span>市区町村で絞る</span><b id="muniCount">全域</b></div>
           <input id="muniQ" class="txt" type="search" placeholder="市区町村名で絞り込み" autocomplete="off">
           <div class="chips scroll" id="muniChips"></div>
-          <p class="hint" id="muniHint">タップした市区町村だけに当たります（何も選ばなければ県全域）</p>
+          <p class="hint" id="muniHint">タップした市区町村だけに当たります（何も選ばなければ県全域）。地図の市区町村を押しても選べます</p>
         </div>
       </div>
       <div id="radiusBox" style="display:none">
